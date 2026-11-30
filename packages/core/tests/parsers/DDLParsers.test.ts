@@ -3,16 +3,18 @@ import { DropTableParser } from "../../src/parsers/DropTableParser";
 import { DropIndexParser } from "../../src/parsers/DropIndexParser";
 import { CreateIndexParser } from "../../src/parsers/CreateIndexParser";
 import { AlterTableParser } from "../../src/parsers/AlterTableParser";
+import { SqlParser } from "../../src/parsers/SqlParser";
 import { DropConstraintParser } from "../../src/parsers/DropConstraintParser";
 import { CreateSequenceParser, AlterSequenceParser } from "../../src/parsers/SequenceParser";
 import { CreateSchemaParser } from "../../src/parsers/CreateSchemaParser";
 import { DropSchemaParser } from "../../src/parsers/DropSchemaParser";
 import { CommentOnParser } from "../../src/parsers/CommentOnParser";
 import { SqlFormatter } from "../../src/transformers/SqlFormatter";
-import { FunctionCall, LiteralValue } from "../../src/models/ValueComponent";
+import { BinaryExpression, FunctionCall, LiteralValue, TypeValue } from "../../src/models/ValueComponent";
 import {
     CreateIndexStatement,
     AlterTableStatement,
+    AlterTableAddColumn,
     AlterTableAddConstraint,
     AlterTableDropConstraint,
     AlterTableDropColumn,
@@ -85,6 +87,127 @@ WHERE active = true`;
     it("rejects DROP INDEX when options are out of order", () => {
         const sql = "DROP INDEX IF EXISTS CONCURRENTLY idx_users_email";
         expect(() => DropIndexParser.parse(sql)).toThrow(/expected index name immediately after if exists/i);
+    });
+
+    it.each(["ADD COLUMN", "ADD"])("parses ALTER TABLE %s as a column addition", (add) => {
+        const ast = SqlParser.parse(`ALTER TABLE sample_item ${add} label TEXT;`) as AlterTableStatement;
+
+        expect(ast).toBeInstanceOf(AlterTableStatement);
+        expect(ast.actions).toHaveLength(1);
+        const action = ast.actions[0] as AlterTableAddColumn;
+        expect(action).toBeInstanceOf(AlterTableAddColumn);
+        expect(action.column.name.name).toBe("label");
+        expect((action.column.dataType as TypeValue).getTypeName().toLowerCase()).toBe("text");
+        expect(action.column.constraints).toEqual([]);
+    });
+
+    it("keeps a CHECK list inside the added column definition", () => {
+        const sql = `ALTER TABLE sample_item ADD COLUMN status TEXT NOT NULL DEFAULT 'new'
+            CHECK (status IN ('new', 'done'));`;
+        const ast = SqlParser.parse(sql) as AlterTableStatement;
+
+        expect(ast.actions).toHaveLength(1);
+        const action = ast.actions[0] as AlterTableAddColumn;
+        expect(action).toBeInstanceOf(AlterTableAddColumn);
+        expect(action.column.name.name).toBe("status");
+        expect((action.column.dataType as TypeValue).getTypeName().toLowerCase()).toBe("text");
+        expect(action.column.constraints.map((constraint) => constraint.kind)).toEqual(["not-null", "default", "check"]);
+        expect(action.column.constraints[1].defaultValue).toMatchObject({ value: "new" });
+        expect(action.column.constraints[2].checkExpression).toBeInstanceOf(BinaryExpression);
+        expect(new SqlFormatter().format(ast).formattedSql).toContain(`"status" in ('new', 'done')`);
+    });
+
+    it("separates ALTER TABLE actions at top-level commas", () => {
+        const sql = `ALTER TABLE sample_item
+            ADD COLUMN IF NOT EXISTS amount NUMERIC(10, 2) CHECK (amount IN (1, 2)),
+            ADD label TEXT,
+            ADD CONSTRAINT item_owner_fk FOREIGN KEY (owner_id) REFERENCES accounts(id),
+            ADD CHECK (amount > 0);`;
+        const ast = SqlParser.parse(sql) as AlterTableStatement;
+
+        expect(ast.actions).toHaveLength(4);
+        const [first, second, third, fourth] = ast.actions;
+        expect(first).toBeInstanceOf(AlterTableAddColumn);
+        const amount = first as AlterTableAddColumn;
+        expect(amount.ifNotExists).toBe(true);
+        expect(amount.column.name.name).toBe("amount");
+        expect(new SqlFormatter().format(ast).formattedSql).toContain("NUMERIC(10, 2)");
+        expect(amount.column.constraints[0].kind).toBe("check");
+        expect(second).toBeInstanceOf(AlterTableAddColumn);
+        expect((second as AlterTableAddColumn).column.name.name).toBe("label");
+        expect(third).toBeInstanceOf(AlterTableAddConstraint);
+        const foreignKey = (third as AlterTableAddConstraint).constraint;
+        expect(foreignKey.kind).toBe("foreign-key");
+        expect(foreignKey.constraintName?.name).toBe("item_owner_fk");
+        expect(foreignKey.reference?.targetTable.toString()).toBe("accounts");
+        expect(fourth).toBeInstanceOf(AlterTableAddConstraint);
+        expect((fourth as AlterTableAddConstraint).constraint.kind).toBe("check");
+    });
+
+    it("keeps nested commas in a column clause preserved as raw SQL", () => {
+        const sql = `ALTER TABLE sample_item
+            ADD label TEXT GENERATED ALWAYS AS (coalesce(primary_label, fallback_label)) STORED,
+            ADD active BOOLEAN;`;
+        const ast = SqlParser.parse(sql) as AlterTableStatement;
+
+        expect(ast.actions).toHaveLength(2);
+        const [label, active] = ast.actions as AlterTableAddColumn[];
+        expect(label.column.constraints).toHaveLength(1);
+        expect(active.column.name.name).toBe("active");
+        expect(new SqlFormatter().format(ast).formattedSql)
+            .toContain("coalesce (primary_label, fallback_label)) STORED, add column");
+    });
+
+    it.each([
+        "INDEX idx_label (label)",
+        "KEY (label)",
+        "INDEX idx_label USING BTREE (label)",
+        "FULLTEXT INDEX idx_label (label)",
+        "SPATIAL idx_point (point)",
+        "PARTITION (PARTITION p VALUES LESS THAN (10))"
+    ])("rejects unsupported table additions (%s) instead of creating a column", (addition) => {
+        expect(() => SqlParser.parse(`ALTER TABLE sample_item ADD ${addition}`)).toThrow(/unexpected token/i);
+    });
+
+    it("preserves the raw AST for a partition count addition", () => {
+        const ast = SqlParser.parse("ALTER TABLE sample_item ADD PARTITION PARTITIONS 3") as AlterTableStatement;
+        const [action] = ast.actions as AlterTableAddConstraint[];
+
+        expect(action).toBeInstanceOf(AlterTableAddConstraint);
+        expect(action.constraint.kind).toBe("raw");
+    });
+
+    it.each([
+        ['"column" TEXT', "column"],
+        ['"constraint" TEXT', "constraint"],
+        ['"index" custom_type(label)', "index"],
+        ["index NUMERIC(10, 2)", "index"],
+        ["key TEXT", "key"]
+    ])("parses a column whose name resembles an ADD keyword (%s)", (definition, name) => {
+        const ast = SqlParser.parse(`ALTER TABLE sample_item ADD ${definition}`) as AlterTableStatement;
+        const [action] = ast.actions as AlterTableAddColumn[];
+
+        expect(action).toBeInstanceOf(AlterTableAddColumn);
+        expect(action.column.name.name).toBe(name);
+    });
+
+    it.each([
+        ["ADD IF NOT EXISTS CHECK (amount > 0)", undefined],
+        ["ADD IF NOT EXISTS positive_amount CHECK (amount > 0)", "positive_amount"],
+        ["ADD CONSTRAINT IF NOT EXISTS positive_amount CHECK (amount > 0)", "positive_amount"]
+    ])("keeps IF NOT EXISTS on table constraints (%s)", (constraintSql, constraintName) => {
+        const sql = `ALTER TABLE sample_item ${constraintSql}, ADD IF NOT EXISTS label TEXT`;
+        const ast = SqlParser.parse(sql) as AlterTableStatement;
+        const [constraint, column] = ast.actions as [AlterTableAddConstraint, AlterTableAddColumn];
+
+        expect(constraint).toBeInstanceOf(AlterTableAddConstraint);
+        expect(constraint.constraint.kind).toBe("check");
+        expect(constraint.constraint.constraintName?.name).toBe(constraintName);
+        expect(constraint.ifNotExists).toBe(true);
+        expect(column).toBeInstanceOf(AlterTableAddColumn);
+        expect(column.column.name.name).toBe("label");
+        expect(column.ifNotExists).toBe(true);
+        expect(SqlParser.parse(new SqlFormatter().format(ast).formattedSql)).toEqual(ast);
     });
 
     it("parses ALTER TABLE constraint actions", () => {

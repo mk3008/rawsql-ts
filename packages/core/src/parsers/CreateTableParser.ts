@@ -331,7 +331,8 @@ export class CreateTableParser {
         return { columns, tableConstraints: constraints, newIndex: idx };
     }
 
-    private static parseColumnDefinition(lexemes: Lexeme[], index: number): ColumnParseResult {
+    /** @internal Shared column definition grammar for CREATE TABLE and ALTER TABLE. */
+    public static parseColumnDefinition(lexemes: Lexeme[], index: number): ColumnParseResult {
         let idx = index;
 
         // Parse the column name as a qualified identifier.
@@ -791,7 +792,17 @@ export class CreateTableParser {
 
     private static findFirstConstraintIndex(lexemes: Lexeme[], index: number): number {
         let idx = index;
-        while (idx < lexemes.length && !this.isColumnConstraintStart(lexemes[idx]) && !this.isColumnTerminator(lexemes[idx])) {
+        let depth = 0;
+        while (idx < lexemes.length) {
+            const token = lexemes[idx];
+            if (depth === 0 && (this.isColumnConstraintStart(token) || this.isColumnTerminator(token))) {
+                break;
+            }
+            if (token.type & (TokenType.OpenParen | TokenType.OpenBracket)) {
+                depth++;
+            } else if (depth > 0 && token.type & (TokenType.CloseParen | TokenType.CloseBracket)) {
+                depth--;
+            }
             idx++;
         }
         return idx;
