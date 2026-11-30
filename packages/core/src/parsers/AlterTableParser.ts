@@ -2,6 +2,7 @@ import { SqlTokenizer } from "./SqlTokenizer";
 import {
     AlterTableStatement,
     AlterTableAction,
+    AlterTableAddColumn,
     AlterTableAddConstraint,
     AlterTableDropConstraint,
     AlterTableDropColumn,
@@ -18,13 +19,14 @@ import {
     TableConstraintKind
 } from "../models/CreateTableQuery";
 import { Lexeme, TokenType } from "../models/Lexeme";
+import { CreateTableParser } from "./CreateTableParser";
 import { FullNameParser } from "./FullNameParser";
 import { QualifiedName, IdentifierString, RawString, ValueComponent } from "../models/ValueComponent";
 import { ValueParser } from "./ValueParser";
 import { joinLexemeValues } from "../utils/ParserStringUtils";
 
 /**
- * Parses ALTER TABLE statements focused on constraint operations.
+ * Parses ALTER TABLE column and constraint actions.
  */
 export class AlterTableParser {
     private static readonly CONSTRAINT_TYPE_TOKENS = new Set([
@@ -97,29 +99,35 @@ export class AlterTableParser {
 
         while (idx < lexemes.length) {
             const value = lexemes[idx].value.toLowerCase();
+            const nextValue = lexemes[idx + 1]?.value.toLowerCase() ?? "";
 
-            if (value === "add" || value === "add constraint") {
+            if (
+                value === "add constraint" ||
+                (value === "add" && (nextValue === "constraint" || this.CONSTRAINT_TYPE_TOKENS.has(nextValue)))
+            ) {
                 const result = this.parseAddConstraintAction(lexemes, idx);
                 actions.push(result.value);
                 idx = result.newIndex;
-            } else if (value === "drop constraint" || (value === "drop" && lexemes[idx + 1]?.value.toLowerCase() === "constraint")) {
+            } else if (value === "add" || value === "add column") {
+                const columnIndex = idx + (value === "add" && nextValue === "column" ? 2 : 1);
+                const result = this.parseAddColumnAction(lexemes, columnIndex);
+                actions.push(result.value);
+                idx = result.newIndex;
+            } else if (value === "drop constraint" || (value === "drop" && nextValue === "constraint")) {
                 const result = this.parseDropConstraintAction(lexemes, idx);
                 actions.push(result.value);
                 idx = result.newIndex;
-            } else if (value === "drop column" || (value === "drop" && lexemes[idx + 1]?.value.toLowerCase() === "column")) {
+            } else if (value === "drop column" || (value === "drop" && nextValue === "column")) {
                 const result = this.parseDropColumnAction(lexemes, idx);
                 actions.push(result.value);
                 idx = result.newIndex;
             } else if (
                 value === "alter column" ||
-                (value === "alter" && lexemes[idx + 1]?.value.toLowerCase() === "column")
+                (value === "alter" && nextValue === "column")
             ) {
                 const result = this.parseAlterColumnDefaultAction(lexemes, idx);
                 actions.push(result.value);
                 idx = result.newIndex;
-            } else if (value === "add column" || (value === "add" && lexemes[idx + 1]?.value.toLowerCase() === "column")) {
-                // TODO: add column parsing is not implemented yet.
-                throw new Error(`[AlterTableParser] Unsupported ALTER TABLE action '${lexemes[idx].value}' at index ${idx}.`);
             } else {
                 throw new Error(`[AlterTableParser] Unsupported ALTER TABLE action '${lexemes[idx].value}' at index ${idx}.`);
             }
@@ -139,6 +147,15 @@ export class AlterTableParser {
         return {
             value: new AlterTableStatement({ table: tableName, only, ifExists, actions }),
             newIndex: idx
+        };
+    }
+
+    private static parseAddColumnAction(lexemes: Lexeme[], index: number): { value: AlterTableAddColumn; newIndex: number } {
+        const ifNotExists = lexemes[index]?.value.toLowerCase() === "if not exists";
+        const columnResult = CreateTableParser.parseColumnDefinition(lexemes, index + (ifNotExists ? 1 : 0));
+        return {
+            value: new AlterTableAddColumn({ column: columnResult.value, ifNotExists }),
+            newIndex: columnResult.newIndex
         };
     }
 
