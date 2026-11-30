@@ -99,17 +99,20 @@ export class AlterTableParser {
 
         while (idx < lexemes.length) {
             const value = lexemes[idx].value.toLowerCase();
-            const nextValue = lexemes[idx + 1]?.value.toLowerCase() ?? "";
+            const nextToken = lexemes[idx + 1];
+            const nextValue = nextToken?.value.toLowerCase();
+            const addKeyword = value === "add" ? this.getUnquotedKeyword(nextToken) : "";
 
             if (
                 value === "add constraint" ||
-                (value === "add" && (nextValue === "constraint" || this.CONSTRAINT_TYPE_TOKENS.has(nextValue)))
+                this.isAddConstraint(lexemes, idx + 1, addKeyword) ||
+                (value === "add" && this.isUnsupportedTableAddition(lexemes, idx + 1))
             ) {
                 const result = this.parseAddConstraintAction(lexemes, idx);
                 actions.push(result.value);
                 idx = result.newIndex;
             } else if (value === "add" || value === "add column") {
-                const columnIndex = idx + (value === "add" && nextValue === "column" ? 2 : 1);
+                const columnIndex = idx + (addKeyword === "column" ? 2 : 1);
                 const result = this.parseAddColumnAction(lexemes, columnIndex);
                 actions.push(result.value);
                 idx = result.newIndex;
@@ -150,6 +153,57 @@ export class AlterTableParser {
         };
     }
 
+    private static getUnquotedKeyword(token: Lexeme | undefined): string {
+        if (!token) {
+            return "";
+        }
+        // Quoted identifiers are unescaped by the tokenizer but retain their source span.
+        const span = token.position;
+        if (token.type & TokenType.Identifier && span && span.endPosition - span.startPosition > token.value.length) {
+            return "";
+        }
+        return token.value.toLowerCase();
+    }
+
+    private static isAddConstraint(lexemes: Lexeme[], index: number, keyword: string): boolean {
+        if (keyword === "constraint" || this.CONSTRAINT_TYPE_TOKENS.has(keyword)) {
+            return true;
+        }
+        if (keyword !== "if not exists") {
+            return false;
+        }
+        // Preserve IF NOT EXISTS on constraints with or without an explicit name.
+        const afterModifier = this.getUnquotedKeyword(lexemes[index + 1]);
+        const afterName = this.getUnquotedKeyword(lexemes[index + 2]);
+        return afterModifier === "constraint" ||
+            this.CONSTRAINT_TYPE_TOKENS.has(afterModifier) ||
+            this.CONSTRAINT_TYPE_TOKENS.has(afterName);
+    }
+
+    // Keep unsupported table-level forms on the legacy constraint path.
+    private static isUnsupportedTableAddition(lexemes: Lexeme[], index: number): boolean {
+        const keyword = this.getUnquotedKeyword(lexemes[index]);
+        const next = lexemes[index + 1];
+        const nextKeyword = this.getUnquotedKeyword(next);
+        if (keyword === "partition") {
+            return next?.type === TokenType.OpenParen || nextKeyword === "partitions";
+        }
+
+        const isSpecialIndex = keyword === "fulltext" || keyword === "spatial";
+        if (keyword !== "index" && keyword !== "key" && !isSpecialIndex) {
+            return false;
+        }
+        // Only treat the keyword as an index clause when followed by its index definition.
+        const hasIndexKeyword = isSpecialIndex && (nextKeyword === "index" || nextKeyword === "key");
+        const definitionIndex = index + (hasIndexKeyword ? 2 : 1);
+        const definition = lexemes[definitionIndex];
+        const afterName = lexemes[definitionIndex + 1];
+        return definition?.type === TokenType.OpenParen ||
+            this.getUnquotedKeyword(definition) === "using" ||
+            this.getUnquotedKeyword(afterName) === "using" ||
+            (afterName?.type === TokenType.OpenParen && !(definition.type & TokenType.Type));
+    }
+
     private static parseAddColumnAction(lexemes: Lexeme[], index: number): { value: AlterTableAddColumn; newIndex: number } {
         const ifNotExists = lexemes[index]?.value.toLowerCase() === "if not exists";
         const columnResult = CreateTableParser.parseColumnDefinition(lexemes, index + (ifNotExists ? 1 : 0));
@@ -168,8 +222,9 @@ export class AlterTableParser {
         }
         idx++;
 
-        // If the token was plain ADD, consume optional CONSTRAINT keyword.
-        if (initialToken === "add" && lexemes[idx]?.value.toLowerCase() === "constraint") {
+        let hasConstraintKeyword = initialToken === "add constraint";
+        if (!hasConstraintKeyword && this.getUnquotedKeyword(lexemes[idx]) === "constraint") {
+            hasConstraintKeyword = true;
             idx++;
         }
 
@@ -177,11 +232,15 @@ export class AlterTableParser {
         if (lexemes[idx]?.value.toLowerCase() === "if not exists") {
             ifNotExists = true;
             idx++;
+            // The formatter places CONSTRAINT after IF NOT EXISTS for named constraints.
+            if (!hasConstraintKeyword && this.getUnquotedKeyword(lexemes[idx]) === "constraint") {
+                idx++;
+            }
         }
 
         let constraintName: IdentifierString | undefined;
-        const nextValue = lexemes[idx]?.value.toLowerCase();
-        if (nextValue && !this.CONSTRAINT_TYPE_TOKENS.has(nextValue)) {
+        const nextValue = this.getUnquotedKeyword(lexemes[idx]);
+        if (lexemes[idx] && !this.CONSTRAINT_TYPE_TOKENS.has(nextValue)) {
             const nameResult = FullNameParser.parseFromLexeme(lexemes, idx);
             constraintName = nameResult.name;
             idx = nameResult.newIndex;

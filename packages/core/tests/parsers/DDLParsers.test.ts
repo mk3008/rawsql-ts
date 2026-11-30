@@ -158,6 +158,58 @@ WHERE active = true`;
             .toContain("coalesce (primary_label, fallback_label)) STORED, add column");
     });
 
+    it.each([
+        "INDEX idx_label (label)",
+        "KEY (label)",
+        "INDEX idx_label USING BTREE (label)",
+        "FULLTEXT INDEX idx_label (label)",
+        "SPATIAL idx_point (point)",
+        "PARTITION (PARTITION p VALUES LESS THAN (10))"
+    ])("rejects unsupported table additions (%s) instead of creating a column", (addition) => {
+        expect(() => SqlParser.parse(`ALTER TABLE sample_item ADD ${addition}`)).toThrow(/unexpected token/i);
+    });
+
+    it("preserves the raw AST for a partition count addition", () => {
+        const ast = SqlParser.parse("ALTER TABLE sample_item ADD PARTITION PARTITIONS 3") as AlterTableStatement;
+        const [action] = ast.actions as AlterTableAddConstraint[];
+
+        expect(action).toBeInstanceOf(AlterTableAddConstraint);
+        expect(action.constraint.kind).toBe("raw");
+    });
+
+    it.each([
+        ['"column" TEXT', "column"],
+        ['"constraint" TEXT', "constraint"],
+        ['"index" custom_type(label)', "index"],
+        ["index NUMERIC(10, 2)", "index"],
+        ["key TEXT", "key"]
+    ])("parses a column whose name resembles an ADD keyword (%s)", (definition, name) => {
+        const ast = SqlParser.parse(`ALTER TABLE sample_item ADD ${definition}`) as AlterTableStatement;
+        const [action] = ast.actions as AlterTableAddColumn[];
+
+        expect(action).toBeInstanceOf(AlterTableAddColumn);
+        expect(action.column.name.name).toBe(name);
+    });
+
+    it.each([
+        ["ADD IF NOT EXISTS CHECK (amount > 0)", undefined],
+        ["ADD IF NOT EXISTS positive_amount CHECK (amount > 0)", "positive_amount"],
+        ["ADD CONSTRAINT IF NOT EXISTS positive_amount CHECK (amount > 0)", "positive_amount"]
+    ])("keeps IF NOT EXISTS on table constraints (%s)", (constraintSql, constraintName) => {
+        const sql = `ALTER TABLE sample_item ${constraintSql}, ADD IF NOT EXISTS label TEXT`;
+        const ast = SqlParser.parse(sql) as AlterTableStatement;
+        const [constraint, column] = ast.actions as [AlterTableAddConstraint, AlterTableAddColumn];
+
+        expect(constraint).toBeInstanceOf(AlterTableAddConstraint);
+        expect(constraint.constraint.kind).toBe("check");
+        expect(constraint.constraint.constraintName?.name).toBe(constraintName);
+        expect(constraint.ifNotExists).toBe(true);
+        expect(column).toBeInstanceOf(AlterTableAddColumn);
+        expect(column.column.name.name).toBe("label");
+        expect(column.ifNotExists).toBe(true);
+        expect(SqlParser.parse(new SqlFormatter().format(ast).formattedSql)).toEqual(ast);
+    });
+
     it("parses ALTER TABLE constraint actions", () => {
         const sql = `ALTER TABLE IF EXISTS ONLY public.users
     ADD CONSTRAINT users_email_key UNIQUE (email),
