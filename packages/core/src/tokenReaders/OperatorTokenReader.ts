@@ -85,6 +85,7 @@ const operatorOrTypeTrie = new KeywordTrie([
 ]);
 
 const keywordParser = new KeywordParser(trie);
+export { trie as operatorKeywordTrie, operatorOrTypeTrie };
 const operatorOrTypeParser = new KeywordParser(operatorOrTypeTrie);
 
 // Indicates the token may also represent a type (e.g., 'interval')

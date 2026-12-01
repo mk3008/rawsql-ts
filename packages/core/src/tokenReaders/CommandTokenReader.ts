@@ -199,7 +199,7 @@ function canStartJoinKeyword(input: string, position: number): boolean {
         code === 102 ||    // f
         code === 110;      // n
 }
-export { keywordTrie as commandKeywordTrie };
+export { keywordTrie as commandKeywordTrie, joinTrie };
 
 export class CommandTokenReader extends BaseTokenReader {
     public tryRead(previous: Lexeme | null): Lexeme | null {

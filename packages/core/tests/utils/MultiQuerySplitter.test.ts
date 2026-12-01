@@ -195,6 +195,13 @@ SELECT 3;`;
             });
         });
         
+        test('preserves line numbers at LF boundaries, across CRLFs, and at end of input', () => {
+            const sql = '\nSELECT 1;\n;\r\nSELECT 2; -- trailing comment\n';
+            const lines = MultiQuerySplitter.split(sql).queries.map(({ startLine, endLine }) => [startLine, endLine]);
+
+            expect(lines).toEqual([[2, 2], [3, 3], [3, 5]]);
+        });
+
         test('should handle multi-line queries', () => {
             const sql = `SELECT * 
 FROM users 

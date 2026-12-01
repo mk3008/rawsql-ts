@@ -40,6 +40,13 @@ export class KeywordTrie {
         node.isFinal = true;
     }
 
+    /** First words and their match state, used to index the tokenizer's keyword readers. */
+    public *firstWords(): IterableIterator<[string, KeywordMatchResult]> {
+        for (const [word, node] of this.root.children) {
+            yield [word, this.matchState(node)];
+        }
+    }
+
     public reset(): void {
         this.currentNode = this.root;
     }
@@ -52,8 +59,12 @@ export class KeywordTrie {
 
         this.currentNode = nextNode;
 
-        if (nextNode.isFinal) {
-            return nextNode.children.size === 0
+        return this.matchState(nextNode);
+    }
+
+    private matchState(node: KeywordTrieNode): KeywordMatchResult {
+        if (node.isFinal) {
+            return node.children.size === 0
                 ? KeywordMatchResult.Final
                 : KeywordMatchResult.PartialOrFinal;
         }

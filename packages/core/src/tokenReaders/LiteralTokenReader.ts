@@ -28,6 +28,7 @@ const keywords = [
 ];
 const trie = new KeywordTrie(keywords);
 export const literalKeywordParser = new KeywordParser(trie);
+export { trie as literalKeywordTrie };
 
 export class LiteralTokenReader extends BaseTokenReader {
 

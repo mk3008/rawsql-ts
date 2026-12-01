@@ -157,11 +157,7 @@ export class StringUtils {
         const length = input.length;
 
         while (position < length) {
-            const oldPosition = position;
             position = StringUtils.skipWhiteSpace(input, position);
-            if (position !== oldPosition) {
-                continue;
-            }
 
             const charCode = input.charCodeAt(position);
 

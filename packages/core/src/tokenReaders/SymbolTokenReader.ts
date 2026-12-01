@@ -24,6 +24,12 @@ export class SpecialSymbolTokenReader extends BaseTokenReader {
 
         const char = this.input[this.position];
 
+        // A decimal fraction can start with a dot, e.g. .25.
+        if (char === '.') {
+            const next = this.input.charCodeAt(this.position + 1);
+            if (next >= 48 && next <= 57) return null;
+        }
+
         // symbol tokens
         if (char in SpecialSymbolTokenReader.SPECIAL_SYMBOL_TOKENS) {
             this.position++;

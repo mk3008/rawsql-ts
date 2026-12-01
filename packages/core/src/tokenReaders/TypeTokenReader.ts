@@ -15,6 +15,7 @@ const trie = new KeywordTrie([
     ["timestamp", "with", "time", "zone"],
 ]);
 const typeParser = new KeywordParser(trie);
+export { trie as typeKeywordTrie };
 
 /**
  * Reads SQL identifier tokens
@@ -46,28 +47,23 @@ export class TypeTokenReader extends BaseTokenReader {
             return lexeme;
         }
 
-        // check pervious token
-        if (previous === null) {
-            return null;
-        }
+        const type = TypeTokenReader.contextualType(previous);
+        if (type === null) return null;
 
         const result = StringUtils.tryReadRegularIdentifier(this.input, this.position);
-        if (!result) {
-            return null;
-        }
+        if (!result) return null;
+
         this.position = result.newPosition;
+        return this.createLexeme(type, result.identifier);
+    }
 
-        // type cast command
-        if (previous.type & TokenType.Command && previous.value === "as") {
-            // If the previous token is the `as` keyword, it could be a type cast or an identifier
-            return this.createLexeme(TokenType.Identifier | TokenType.Type, result.identifier);
+    public static contextualType(previous: Lexeme | null): TokenType | null {
+        if (previous && (previous.type & TokenType.Command) && previous.value === 'as') {
+            return TokenType.Identifier | TokenType.Type;
         }
-
-        // postgres type conversion
-        if (previous.type & TokenType.Operator && previous.value === "::") {
-            return this.createLexeme(TokenType.Type, result.identifier);
+        if (previous && (previous.type & TokenType.Operator) && previous.value === '::') {
+            return TokenType.Type;
         }
-
         return null;
     }
 }
