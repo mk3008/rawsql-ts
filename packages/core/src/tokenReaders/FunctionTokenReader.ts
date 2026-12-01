@@ -10,6 +10,7 @@ const trie = new KeywordTrie([
     ["array"],
 ]);
 const keywordParser = new KeywordParser(trie);
+export { trie as functionKeywordTrie };
 
 /**
  * Reads SQL identifier tokens
@@ -46,12 +47,14 @@ export class FunctionTokenReader extends BaseTokenReader {
         }
         this.position = result.newPosition;
 
-        // peek next token 
-        var shift = StringUtils.readWhiteSpaceAndComment(this.input, this.position).position - this.position;
-
-        if (this.canRead(shift) && this.input[this.position + shift] === '(') {
+        if (FunctionTokenReader.hasOpeningParen(this.input, this.position)) {
             return this.createLexeme(TokenType.Function, result.identifier);
         }
         return null;
+    }
+
+    public static hasOpeningParen(input: string, position: number): boolean {
+        const next = StringUtils.readWhiteSpaceAndComment(input, position).position;
+        return input[next] === '(';
     }
 }

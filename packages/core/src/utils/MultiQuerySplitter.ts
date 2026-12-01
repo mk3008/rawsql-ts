@@ -103,29 +103,31 @@ export class MultiQuerySplitter {
         const boundaries = this.mergeTrailingCommentSegments(rawBoundaries, text);
         
         
-        let queryIndex = 0;
+        // Boundaries are ordered. A newline offset belongs to the following line,
+        // matching TextPositionUtils.charOffsetToLineColumn.
+        let line = 1;
+        let nextNewline = text.indexOf('\n');
+        const lineAt = (offset: number): number => {
+            while (nextNewline !== -1 && nextNewline <= offset) {
+                line++;
+                nextNewline = text.indexOf('\n', nextNewline + 1);
+            }
+            return line;
+        };
+
         for (const boundary of boundaries) {
-            const rawSql = boundary.text.trim();
-            const isEmpty = this.isEmptyQuery(rawSql);
-            
-            // Use raw SQL as-is - boundaries are already correctly split by valid semicolons
-            const sql = rawSql;
-            
-            
-            const startLineCol = TextPositionUtils.charOffsetToLineColumn(text, boundary.start);
-            const endLineCol = TextPositionUtils.charOffsetToLineColumn(text, boundary.end);
-            
+            const sql = boundary.text.trim();
             queries.push({
                 sql,
                 start: boundary.start,
                 end: boundary.end,
-                startLine: startLineCol?.line || 1,
-                endLine: endLineCol?.line || 1,
-                index: queryIndex++,
-                isEmpty
+                startLine: lineAt(boundary.start),
+                endLine: lineAt(boundary.end),
+                index: queries.length,
+                isEmpty: this.isEmptyQuery(sql)
             });
         }
-        
+
         return {
             queries,
             originalText: text,

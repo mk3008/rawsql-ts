@@ -10,9 +10,17 @@ export enum KeywordMatchResult {
 
 export class KeywordParser {
     private trie: KeywordTrie;
+    private readonly asciiInitials = new Uint8Array(128);
 
     constructor(trie: KeywordTrie) {
         this.trie = trie;
+        for (const [word] of trie.firstWords()) {
+            const code = word.charCodeAt(0);
+            if (code < 128) {
+                this.asciiInitials[code] = 1;
+                if (code >= 97 && code <= 122) this.asciiInitials[code - 32] = 1;
+            }
+        }
     }
 
     private isEndOfInput(input: string, position: number, shift: number = 0): boolean {
@@ -30,6 +38,8 @@ export class KeywordParser {
 
         // reset trie node
         this.trie.reset();
+        const initial = input.charCodeAt(position);
+        if (initial < 128 && !this.asciiInitials[initial]) return null;
         const result = StringUtils.tryReadRegularIdentifier(input, position);
 
         if (result === null) {

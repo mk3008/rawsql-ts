@@ -1,5 +1,5 @@
 import { FormattingLexeme } from '../models/FormattingLexeme';
-import { Lexeme, LexemePositionedComment, TokenType } from '../models/Lexeme';
+import { Lexeme, LexemePosition, LexemePositionedComment, TokenType } from '../models/Lexeme';
 import { CommandTokenReader } from '../tokenReaders/CommandTokenReader';
 import { EscapedIdentifierTokenReader } from '../tokenReaders/EscapedIdentifierTokenReader';
 import { IdentifierTokenReader } from '../tokenReaders/IdentifierTokenReader';
@@ -8,6 +8,7 @@ import { OperatorTokenReader } from '../tokenReaders/OperatorTokenReader';
 import { ParameterTokenReader } from '../tokenReaders/ParameterTokenReader';
 import { PostgresFunctionTokenReader } from '../tokenReaders/PostgresFunctionTokenReader';
 import { SpecialSymbolTokenReader } from '../tokenReaders/SymbolTokenReader';
+import { SimpleWordTokenReader } from '../tokenReaders/SimpleWordTokenReader';
 import { StringSpecifierTokenReader } from '../tokenReaders/StringSpecifierTokenReader';
 import { TokenReaderManager } from '../tokenReaders/TokenReaderManager';
 import { TypeTokenReader } from '../tokenReaders/TypeTokenReader';
@@ -34,6 +35,12 @@ export interface StatementLexemeResult {
     nextPosition: number;
     rawText: string;
     leadingComments: string[] | null;
+}
+
+interface TokenComments {
+    lexeme: Lexeme;
+    prefixComments: string[] | null;
+    suffixComments: string[] | null;
 }
 
 /**
@@ -69,14 +76,13 @@ export class SqlTokenizer {
 
         // Initialize the token reader manager and register all readers
         this.readerManager = new TokenReaderManager(input)
-            .register(new EscapedIdentifierTokenReader(input))
-            .register(new ParameterTokenReader(input))
             .register(new StringSpecifierTokenReader(input))
-            // LiteralTokenReader should be registered before SpecialSymbolTokenReader and OperatorTokenReader
-            // Reason: To prevent numeric literals starting with a dot or sign from being misrecognized as operators
-            // e.g. `1.0` is a literal, not an operator
-            .register(new LiteralTokenReader(input))
+            .register(new SimpleWordTokenReader(input))
+            .register(new EscapedIdentifierTokenReader(input))
             .register(new SpecialSymbolTokenReader(input))
+            .register(new ParameterTokenReader(input))
+            // Signed and dollar-prefixed numbers take precedence over operators.
+            .register(new LiteralTokenReader(input))
             .register(new CommandTokenReader(input))
             .register(new OperatorTokenReader(input))
             // TypeTokenReader should be registered before FunctionTokenReader
@@ -183,65 +189,46 @@ export class SqlTokenizer {
         this.position = startPosition;
 
         const statementStart = startPosition;
-        let pendingLeading = carryComments ? [...carryComments] : null;
-        const tokenData: Array<{
-            lexeme: Lexeme;
-            startPos: number;
-            endPos: number;
-            prefixComments: string[] | null;
-            suffixComments: string[] | null;
-        }> = [];
-
+        const leading = this.readComment();
+        this.position = leading.position;
+        let pendingLeading = this.mergeComments(carryComments, leading.lines);
+        const lexemes: Lexeme[] = [];
+        let commentData: TokenComments[] | null = null;
+        const offsets: number[] = [];
         let previous: Lexeme | null = null;
 
-        while (this.canRead()) {
-            // Fold whitespace and comments into the token stream and advance to the next significant character.
-            const prefixComment = this.readComment();
-            this.position = prefixComment.position;
-
-            if (!this.canRead()) {
-                // No more characters, so keep any trailing comments for the next statement.
-                pendingLeading = this.mergeComments(pendingLeading, prefixComment.lines);
-                break;
-            }
-
-            if (this.input[this.position] === ';') {
-                // Statement terminated before any token appeared.
-                pendingLeading = this.mergeComments(pendingLeading, prefixComment.lines);
-                break;
-            }
-
-            // Read the next lexeme at the current position.
-            const lexeme = this.readerManager.tryRead(this.position, previous);
+        while (this.canRead() && this.input[this.position] !== ';') {
+            const start = this.position;
+            const lexeme = this.readerManager.tryRead(start, previous);
             if (lexeme === null) {
-                throw new Error(`Unexpected character. actual: ${this.input[this.position]}, position: ${this.position}\n${this.getDebugPositionInfo(this.position)}`);
+                throw new Error(`Unexpected character. actual: ${this.input[start]}, position: ${start}\n${this.getDebugPositionInfo(start)}`);
             }
 
-            const tokenStartPos = this.position;
-            const tokenEndPos = this.position = this.readerManager.getMaxPosition();
+            const end = this.position = this.readerManager.getMaxPosition();
+            const suffix = this.readComment();
+            this.position = suffix.position;
 
-            // Capture trailing whitespace and comments after the token.
-            const suffixComment = this.readComment();
-            this.position = suffixComment.position;
+            // Allocate comment-relocation metadata only when a token actually carries comments.
+            if (!commentData && (pendingLeading?.length || suffix.lines?.length ||
+                lexeme.comments?.length || lexeme.positionedComments?.length)) {
+                commentData = lexemes.map(prior => ({ lexeme: prior, prefixComments: null, suffixComments: null }));
+            }
+            if (commentData) {
+                commentData.push({ lexeme, prefixComments: pendingLeading, suffixComments: suffix.lines });
+            }
 
-            let prefixComments = this.mergeComments(pendingLeading, prefixComment.lines);
+            offsets.push(start, end);
+            lexemes.push(lexeme);
             pendingLeading = null;
-
-            tokenData.push({
-                lexeme,
-                startPos: tokenStartPos,
-                endPos: tokenEndPos,
-                prefixComments,
-                suffixComments: suffixComment.lines
-            });
-
             previous = lexeme;
         }
 
         const statementEnd = this.position;
-        const lexemes = this.hasCommentMetadata(tokenData)
-            ? this.buildLexemesFromTokenData(tokenData)
-            : this.extractLexemes(tokenData);
+        if (commentData) this.attachStatementComments(commentData, lexemes);
+        const resolvePosition = this.createPositionResolver(startPosition);
+        for (let i = 0; i < lexemes.length; i++) {
+            lexemes[i].position = resolvePosition(offsets[2 * i], offsets[2 * i + 1]);
+        }
         const nextPosition = this.skipPastTerminator(statementEnd);
 
         return {
@@ -254,63 +241,7 @@ export class SqlTokenizer {
         };
     }
 
-    private hasCommentMetadata(tokenData: Array<{
-        lexeme: Lexeme;
-        startPos: number;
-        endPos: number;
-        prefixComments: string[] | null;
-        suffixComments: string[] | null;
-    }>): boolean {
-        for (let i = 0; i < tokenData.length; i++) {
-            const token = tokenData[i];
-            if ((token.prefixComments && token.prefixComments.length > 0) ||
-                (token.suffixComments && token.suffixComments.length > 0) ||
-                (token.lexeme.comments && token.lexeme.comments.length > 0) ||
-                (token.lexeme.positionedComments && token.lexeme.positionedComments.length > 0)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private extractLexemes(tokenData: Array<{
-        lexeme: Lexeme;
-        startPos: number;
-        endPos: number;
-        prefixComments: string[] | null;
-        suffixComments: string[] | null;
-    }>): Lexeme[] {
-        const lexemes: Lexeme[] = new Array(tokenData.length);
-        const resolveLineColumn = this.createOrderedLineColumnResolver();
-        for (let i = 0; i < tokenData.length; i++) {
-            const token = tokenData[i];
-            const lexeme = token.lexeme;
-            const startInfo = resolveLineColumn(token.startPos);
-            const endInfo = resolveLineColumn(token.endPos);
-
-            // Keep position metadata behavior identical while skipping comment relocation work.
-            lexeme.position = {
-                startPosition: token.startPos,
-                endPosition: token.endPos,
-                startLine: startInfo.line,
-                startColumn: startInfo.column,
-                endLine: endInfo.line,
-                endColumn: endInfo.column,
-            };
-
-            lexemes[i] = lexeme;
-        }
-        return lexemes;
-    }
-    private buildLexemesFromTokenData(tokenData: Array<{
-        lexeme: Lexeme;
-        startPos: number;
-        endPos: number;
-        prefixComments: string[] | null;
-        suffixComments: string[] | null;
-    }>): Lexeme[] {
-        const lexemes: Lexeme[] = new Array(tokenData.length);
-        const resolveLineColumn = this.createOrderedLineColumnResolver();
+    private attachStatementComments(tokenData: TokenComments[], lexemes: Lexeme[]): void {
         let hasPositionedComments = false;
 
         for (let i = 0; i < tokenData.length; i++) {
@@ -394,29 +325,15 @@ export class SqlTokenizer {
                 }
             }
             this.attachCommentsToLexeme(lexeme, current);
-            const startInfo = resolveLineColumn(current.startPos);
-            const endInfo = resolveLineColumn(current.endPos);
-
-            // Attach source position metadata so downstream parsers can report precise locations.
-            lexeme.position = {
-                startPosition: current.startPos,
-                endPosition: current.endPos,
-                startLine: startInfo.line,
-                startColumn: startInfo.column,
-                endLine: endInfo.line,
-                endColumn: endInfo.column,
-            };
             if (lexeme.positionedComments && lexeme.positionedComments.length > 0) {
                 hasPositionedComments = true;
             }
-            lexemes[i] = lexeme;
         }
 
         // Skip relocation pass when no positioned comments exist in this statement.
         if (hasPositionedComments) {
             this.relocateOrderByComments(lexemes);
         }
-        return lexemes;
     }
 
     private skipPastTerminator(position: number): number {
@@ -760,45 +677,39 @@ export class SqlTokenizer {
 
     private getLineColumn(position: number): { line: number; column: number } {
         const starts = this.ensureLineStartPositions();
+        const index = this.findLineIndex(starts, position);
+        return { line: index + 1, column: position - starts[index] + 1 };
+    }
 
-        // Use binary search to locate the greatest line start that does not exceed position.
+    private findLineIndex(starts: number[], position: number): number {
         let low = 0;
         let high = starts.length - 1;
-        while (low <= high) {
-            const mid = (low + high) >>> 1;
-            if (starts[mid] <= position) {
-                low = mid + 1;
-            } else {
-                high = mid - 1;
-            }
+        while (low < high) {
+            const mid = Math.ceil((low + high) / 2);
+            if (starts[mid] <= position) low = mid;
+            else high = mid - 1;
         }
+        return low;
+    }
 
-        const lineIndex = high >= 0 ? high : 0;
-        const lineStart = starts[lineIndex];
-        return {
-            line: lineIndex + 1,
-            column: position - lineStart + 1
+    private createPositionResolver(firstPosition: number): (start: number, end: number) => LexemePosition {
+        const starts = this.ensureLineStartPositions();
+        let line = firstPosition === 0 ? 0 : this.findLineIndex(starts, firstPosition);
+
+        // Each statement can start anywhere. Its token boundaries then advance in source order.
+        return (start, end) => {
+            while (line + 1 < starts.length && starts[line + 1] <= start) line++;
+            const startLine = line + 1;
+            const startColumn = start - starts[line] + 1;
+            while (line + 1 < starts.length && starts[line + 1] <= end) line++;
+            return {
+                startPosition: start, endPosition: end, startLine, startColumn,
+                endLine: line + 1, endColumn: end - starts[line] + 1,
+            };
         };
     }
 
-
-    private createOrderedLineColumnResolver(): (position: number) => { line: number; column: number } {
-        const starts = this.ensureLineStartPositions();
-        let lineIndex = 0;
-
-        // Token positions are processed in ascending order, so a forward-only cursor avoids repeated binary searches.
-        return (position: number) => {
-            while (lineIndex + 1 < starts.length && starts[lineIndex + 1] <= position) {
-                lineIndex++;
-            }
-
-            const lineStart = starts[lineIndex];
-            return {
-                line: lineIndex + 1,
-                column: position - lineStart + 1,
-            };
-        };
-    }    private ensureLineStartPositions(): number[] {
+    private ensureLineStartPositions(): number[] {
         if (this.lineStartPositions) {
             return this.lineStartPositions;
         }
