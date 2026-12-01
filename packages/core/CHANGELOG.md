@@ -1,5 +1,11 @@
 # rawsql-ts
 
+## 0.32.1
+
+### Patch Changes
+
+- [#996](https://github.com/mk3008/rawsql-ts/pull/996) [`828194e`](https://github.com/mk3008/rawsql-ts/commit/828194e2041e49b74d60b8ef73e91019da880abe) Thanks [@mk3008](https://github.com/mk3008)! - Speed up SQL parsing and multi-statement script splitting while preserving source positions and comments.
+
 ## 0.32.0
 
 ### Minor Changes
