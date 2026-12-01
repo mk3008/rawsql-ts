@@ -1,5 +1,12 @@
 # @rawsql-ts/sql-grep-core
 
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [[`5a356d5`](https://github.com/mk3008/rawsql-ts/commit/5a356d5340276a245f561fb86d22d7d5046bbe5d), [`a340e56`](https://github.com/mk3008/rawsql-ts/commit/a340e56b9106227be0706ef7d6050ae11e417521)]:
+  - rawsql-ts@0.32.0
+
 ## 0.2.0
 
 ### Minor Changes

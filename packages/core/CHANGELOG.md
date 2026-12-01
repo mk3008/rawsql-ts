@@ -1,5 +1,15 @@
 # rawsql-ts
 
+## 0.32.0
+
+### Minor Changes
+
+- [#994](https://github.com/mk3008/rawsql-ts/pull/994) [`a340e56`](https://github.com/mk3008/rawsql-ts/commit/a340e56b9106227be0706ef7d6050ae11e417521) Thanks [@mk3008](https://github.com/mk3008)! - Parse and format table and column renames in `ALTER TABLE` statements. The public AST exposes `AlterTableRenameTable` and `AlterTableRenameColumn` actions, and the target table retains its schema qualification.
+
+### Patch Changes
+
+- [#992](https://github.com/mk3008/rawsql-ts/pull/992) [`5a356d5`](https://github.com/mk3008/rawsql-ts/commit/5a356d5340276a245f561fb86d22d7d5046bbe5d) Thanks [@mk3008](https://github.com/mk3008)! - Parse `ALTER TABLE ... ADD [COLUMN]` as an `AlterTableAddColumn` action with its column definition and constraints. Keep commas in expressions and type arguments inside the definition while preserving comma-separated ALTER actions.
+
 ## 0.31.0
 
 ### Minor Changes
