@@ -91,27 +91,18 @@ export class EscapedIdentifierTokenReader extends BaseTokenReader {
         // Skip the opening delimiter
         this.position++;
 
-        let foundClosing = false;
         while (this.canRead()) {
             if (this.input[this.position] === delimiter) {
-                foundClosing = true;
-                break;
+                if (this.input[this.position + 1] !== delimiter) {
+                    const identifier = this.input.slice(start + 1, this.position);
+                    this.position++;
+                    return identifier.split(delimiter + delimiter).join(delimiter);
+                }
+                this.position++; // Skip the first of two delimiters inside the identifier.
             }
             this.position++;
         }
 
-        if (!foundClosing) {
-            throw new Error(`Closing delimiter is not found. position: ${start}, delimiter: ${delimiter}\n${this.getDebugPositionInfo(start)}`);
-        }
-
-        if (start === this.position) {
-            throw new Error(`Closing delimiter is not found. position: ${start}, delimiter: ${delimiter}\n${this.getDebugPositionInfo(start)}`);
-        }
-
-        // Skip the closing delimiter
-        this.position++;
-
-        // exclude the delimiter
-        return this.input.slice(start + 1, this.position - 1);
+        throw new Error(`Closing delimiter is not found. position: ${start}, delimiter: ${delimiter}\n${this.getDebugPositionInfo(start)}`);
     }
 }

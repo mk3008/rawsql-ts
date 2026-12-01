@@ -84,6 +84,7 @@ const UNSAFE_BARE_IDENTIFIERS = new Set([
     'set',
     'table',
     'then',
+    'to',
     'true',
     'union',
     'update',

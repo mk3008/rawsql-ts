@@ -19,6 +19,8 @@ import {
     AlterTableDropConstraint,
     AlterTableDropColumn,
     AlterTableAlterColumnDefault,
+    AlterTableRenameTable,
+    AlterTableRenameColumn,
     CommentOnStatement,
     SequenceRestartClause,
     SequenceOwnedByClause,
@@ -208,6 +210,80 @@ WHERE active = true`;
         expect(column.column.name.name).toBe("label");
         expect(column.ifNotExists).toBe(true);
         expect(SqlParser.parse(new SqlFormatter().format(ast).formattedSql)).toEqual(ast);
+    });
+
+    it("round-trips a table rename with schema qualification and escaped identifier quotes", () => {
+        const sql = 'ALTER TABLE IF EXISTS "Tenant.Space"."Old""Table" RENAME TO "New""Table"';
+        const ast = SqlParser.parse(sql) as AlterTableStatement;
+
+        expect(ast).toBeInstanceOf(AlterTableStatement);
+        expect(ast.ifExists).toBe(true);
+        expect(ast.table.namespaces?.map((namespace) => namespace.name)).toEqual(["Tenant.Space"]);
+        expect(ast.table.name).toMatchObject({ name: 'Old"Table' });
+        expect(ast.actions).toHaveLength(1);
+        const [action] = ast.actions as AlterTableRenameTable[];
+        expect(action).toBeInstanceOf(AlterTableRenameTable);
+        expect(action.newTableName.name).toBe('New"Table');
+
+        const formatted = new SqlFormatter().format(ast).formattedSql;
+        expect(formatted).toBe('alter table if exists "Tenant.Space"."Old""Table" rename to "New""Table"');
+        expect(SqlParser.parse(formatted)).toEqual(ast);
+    });
+
+    it.each([
+        ['COLUMN "Old Name" TO "New.Name"', "Old Name", "New.Name"],
+        ['"to" TO "column"', "to", "column"],
+        ['"column" TO "*"', "column", "*"]
+    ])("round-trips a column rename (%s)", (rename, oldName, newName) => {
+        const ast = SqlParser.parse(`ALTER TABLE "App"."Items" RENAME ${rename}`) as AlterTableStatement;
+
+        expect(ast.table.namespaces?.map((namespace) => namespace.name)).toEqual(["App"]);
+        expect(ast.table.name).toMatchObject({ name: "Items" });
+        expect(ast.actions).toHaveLength(1);
+        const [action] = ast.actions as AlterTableRenameColumn[];
+        expect(action).toBeInstanceOf(AlterTableRenameColumn);
+        expect(action.oldColumnName.name).toBe(oldName);
+        expect(action.newColumnName.name).toBe(newName);
+
+        const formatted = new SqlFormatter().format(ast).formattedSql;
+        expect(formatted).toBe(`alter table "App"."Items" rename column "${oldName}" to "${newName}"`);
+        expect(SqlParser.parse(formatted)).toEqual(ast);
+    });
+
+    it("keeps the TO keyword quoted when it is a column name with minimal escaping", () => {
+        const ast = SqlParser.parse('ALTER TABLE items RENAME "to" TO renamed');
+        const formatted = new SqlFormatter({ identifierEscape: "quote", identifierEscapeTarget: "minimal" }).format(ast).formattedSql;
+
+        expect(formatted).toBe('alter table items rename column "to" to renamed');
+        expect(SqlParser.parse(formatted)).toEqual(ast);
+    });
+
+    it("keeps rename actions in order with surrounding DDL", () => {
+        const statements = SqlParser.parseMany(`
+            CREATE TABLE sample_item (id INTEGER PRIMARY KEY);
+            CREATE TABLE sample_entry (item_id INTEGER REFERENCES sample_item(id));
+            ALTER TABLE sample_item RENAME COLUMN id TO item_key;
+            ALTER TABLE sample_item RENAME TO sample_product;
+            ALTER TABLE sample_product ADD COLUMN label TEXT;
+        `);
+        const changes = statements.slice(2) as AlterTableStatement[];
+
+        expect(statements).toHaveLength(5);
+        expect(changes.map((statement) => statement.table.toString())).toEqual(["sample_item", "sample_item", "sample_product"]);
+        expect(changes[0].actions[0]).toBeInstanceOf(AlterTableRenameColumn);
+        expect(changes[1].actions[0]).toBeInstanceOf(AlterTableRenameTable);
+        expect(changes[2].actions[0]).toBeInstanceOf(AlterTableAddColumn);
+    });
+
+    it.each([
+        "RENAME TO",
+        "RENAME TO other.items",
+        "RENAME COLUMN other.id TO item_key",
+        "RENAME COLUMN id item_key",
+        "RENAME COLUMN id TO *",
+        "RENAME CONSTRAINT old_constraint TO new_constraint"
+    ])("rejects malformed or unsupported rename syntax (%s)", (action) => {
+        expect(() => SqlParser.parse(`ALTER TABLE sample_item ${action}`)).toThrow(/Failed to parse ALTER TABLE/i);
     });
 
     it("parses ALTER TABLE constraint actions", () => {

@@ -109,6 +109,8 @@ export enum SqlPrintTokenContainerType {
     AlterTableAddColumn = "AlterTableAddColumn",
     AlterTableDropColumn = "AlterTableDropColumn",
     AlterTableAlterColumnDefault = "AlterTableAlterColumnDefault",
+    AlterTableRenameTable = "AlterTableRenameTable",
+    AlterTableRenameColumn = "AlterTableRenameColumn",
     DropConstraintStatement = "DropConstraintStatement",
     ExplainStatement = "ExplainStatement",
     ExplainOption = "ExplainOption",
