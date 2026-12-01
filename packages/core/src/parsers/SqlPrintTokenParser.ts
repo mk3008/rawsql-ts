@@ -63,6 +63,8 @@ import {
     AlterTableAddColumn,
     AlterTableDropColumn,
     AlterTableAlterColumnDefault,
+    AlterTableRenameTable,
+    AlterTableRenameColumn,
     DropConstraintStatement,
     ExplainOption,
     ExplainStatement,
@@ -421,6 +423,8 @@ export class SqlPrintTokenParser implements SqlComponentVisitor<SqlPrintToken> {
         this.handlers.set(AlterTableAddColumn.kind, (expr) => this.visitAlterTableAddColumn(expr as AlterTableAddColumn));
         this.handlers.set(AlterTableDropColumn.kind, (expr) => this.visitAlterTableDropColumn(expr as AlterTableDropColumn));
         this.handlers.set(AlterTableAlterColumnDefault.kind, (expr) => this.visitAlterTableAlterColumnDefault(expr as AlterTableAlterColumnDefault));
+        this.handlers.set(AlterTableRenameTable.kind, (expr) => this.visitAlterTableRenameTable(expr as AlterTableRenameTable));
+        this.handlers.set(AlterTableRenameColumn.kind, (expr) => this.visitAlterTableRenameColumn(expr as AlterTableRenameColumn));
         this.handlers.set(DropConstraintStatement.kind, (expr) => this.visitDropConstraintStatement(expr as DropConstraintStatement));
         this.handlers.set(ExplainStatement.kind, (expr) => this.visitExplainStatement(expr as ExplainStatement));
         this.handlers.set(AnalyzeStatement.kind, (expr) => this.visitAnalyzeStatement(expr as AnalyzeStatement));
@@ -501,13 +505,13 @@ export class SqlPrintTokenParser implements SqlComponentVisitor<SqlPrintToken> {
     }
 
 
-    private visitQualifiedName(arg: QualifiedName): SqlPrintToken {
+    private visitQualifiedName(arg: QualifiedName, allowWildcard = true): SqlPrintToken {
         const token = new SqlPrintToken(SqlPrintTokenType.container, '', SqlPrintTokenContainerType.QualifiedName);
         const hasOwnComments = this.hasPositionedComments(arg) || this.hasLegacyComments(arg);
 
         if (arg.namespaces) {
             for (let i = 0; i < arg.namespaces.length; i++) {
-                token.innerTokens.push(arg.namespaces[i].accept(this));
+                token.innerTokens.push(this.visitIdentifierString(arg.namespaces[i], allowWildcard));
                 token.innerTokens.push(SqlPrintTokenParser.DOT_TOKEN);
             }
         }
@@ -522,7 +526,9 @@ export class SqlPrintTokenParser implements SqlComponentVisitor<SqlPrintToken> {
         arg.name.positionedComments = null;
         arg.name.comments = null;
 
-        const nameToken = arg.name.accept(this);
+        const nameToken = arg.name instanceof IdentifierString
+            ? this.visitIdentifierString(arg.name, allowWildcard)
+            : arg.name.accept(this);
         token.innerTokens.push(nameToken);
 
         // Restore original comments
@@ -1472,9 +1478,9 @@ export class SqlPrintTokenParser implements SqlComponentVisitor<SqlPrintToken> {
         );
     }
 
-    private visitIdentifierString(arg: IdentifierString): SqlPrintToken {
+    private visitIdentifierString(arg: IdentifierString, allowWildcard = true): SqlPrintToken {
         // Create an identifier token and decorate it using the identifierDecorator
-        const text = arg.name === "*" ? arg.name : this.identifierDecorator.decorate(arg.name)
+        const text = allowWildcard && arg.name === "*" ? arg.name : this.identifierDecorator.decorate(arg.name)
 
         // Handle positioned comments for IdentifierString
         if (arg.positionedComments && arg.positionedComments.length > 0) {
@@ -4086,7 +4092,7 @@ export class SqlPrintTokenParser implements SqlComponentVisitor<SqlPrintToken> {
         const token = new SqlPrintToken(SqlPrintTokenType.keyword, keywordParts.join(' '), SqlPrintTokenContainerType.AlterTableStatement);
 
         token.innerTokens.push(SqlPrintTokenParser.SPACE_TOKEN);
-        token.innerTokens.push(arg.table.accept(this));
+        token.innerTokens.push(this.visitQualifiedName(arg.table, false));
 
         for (let i = 0; i < arg.actions.length; i++) {
             if (i === 0) {
@@ -4191,6 +4197,30 @@ export class SqlPrintTokenParser implements SqlComponentVisitor<SqlPrintToken> {
             token.innerTokens.push(new SqlPrintToken(SqlPrintTokenType.keyword, 'set default'));
         }
 
+        return token;
+    }
+
+    private visitAlterTableRenameTable(arg: AlterTableRenameTable): SqlPrintToken {
+        const token = new SqlPrintToken(SqlPrintTokenType.container, '', SqlPrintTokenContainerType.AlterTableRenameTable);
+        token.innerTokens.push(
+            new SqlPrintToken(SqlPrintTokenType.keyword, 'rename to'),
+            SqlPrintTokenParser.SPACE_TOKEN,
+            this.visitIdentifierString(arg.newTableName, false)
+        );
+        return token;
+    }
+
+    private visitAlterTableRenameColumn(arg: AlterTableRenameColumn): SqlPrintToken {
+        const token = new SqlPrintToken(SqlPrintTokenType.container, '', SqlPrintTokenContainerType.AlterTableRenameColumn);
+        token.innerTokens.push(
+            new SqlPrintToken(SqlPrintTokenType.keyword, 'rename column'),
+            SqlPrintTokenParser.SPACE_TOKEN,
+            this.visitIdentifierString(arg.oldColumnName, false),
+            SqlPrintTokenParser.SPACE_TOKEN,
+            new SqlPrintToken(SqlPrintTokenType.keyword, 'to'),
+            SqlPrintTokenParser.SPACE_TOKEN,
+            this.visitIdentifierString(arg.newColumnName, false)
+        );
         return token;
     }
 

@@ -309,15 +309,41 @@ export class AlterTableAlterColumnDefault extends SqlComponent {
     }
 }
 
+/** ALTER TABLE ... RENAME TO action. */
+export class AlterTableRenameTable extends SqlComponent {
+    static kind = Symbol("AlterTableRenameTable");
+    newTableName: IdentifierString;
+
+    constructor(params: { newTableName: IdentifierString }) {
+        super();
+        this.newTableName = params.newTableName;
+    }
+}
+
+/** ALTER TABLE ... RENAME [COLUMN] ... TO action. */
+export class AlterTableRenameColumn extends SqlComponent {
+    static kind = Symbol("AlterTableRenameColumn");
+    oldColumnName: IdentifierString;
+    newColumnName: IdentifierString;
+
+    constructor(params: { oldColumnName: IdentifierString; newColumnName: IdentifierString }) {
+        super();
+        this.oldColumnName = params.oldColumnName;
+        this.newColumnName = params.newColumnName;
+    }
+}
+
 export type AlterTableAction =
     | AlterTableAddConstraint
     | AlterTableDropConstraint
     | AlterTableDropColumn
     | AlterTableAddColumn
-    | AlterTableAlterColumnDefault;
+    | AlterTableAlterColumnDefault
+    | AlterTableRenameTable
+    | AlterTableRenameColumn;
 
 /**
- * ALTER TABLE statement representation with constraint-centric actions.
+ * ALTER TABLE statement with a target table and ordered actions.
  */
 export class AlterTableStatement extends SqlComponent {
     static kind = Symbol("AlterTableStatement");

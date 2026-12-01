@@ -7,6 +7,8 @@ import {
     AlterTableDropConstraint,
     AlterTableDropColumn,
     AlterTableAlterColumnDefault,
+    AlterTableRenameTable,
+    AlterTableRenameColumn,
     DropBehavior
 } from "../models/DDLStatements";
 import {
@@ -131,6 +133,10 @@ export class AlterTableParser {
                 const result = this.parseAlterColumnDefaultAction(lexemes, idx);
                 actions.push(result.value);
                 idx = result.newIndex;
+            } else if (value === "rename") {
+                const result = this.parseRenameAction(lexemes, idx + 1);
+                actions.push(result.value);
+                idx = result.newIndex;
             } else {
                 throw new Error(`[AlterTableParser] Unsupported ALTER TABLE action '${lexemes[idx].value}' at index ${idx}.`);
             }
@@ -202,6 +208,37 @@ export class AlterTableParser {
             this.getUnquotedKeyword(definition) === "using" ||
             this.getUnquotedKeyword(afterName) === "using" ||
             (afterName?.type === TokenType.OpenParen && !(definition.type & TokenType.Type));
+    }
+
+    private static parseRenameAction(
+        lexemes: Lexeme[],
+        index: number
+    ): { value: AlterTableRenameTable | AlterTableRenameColumn; newIndex: number } {
+        const keyword = this.getUnquotedKeyword(lexemes[index]);
+        if (keyword === "to") {
+            const target = this.parseRenameIdentifier(lexemes, index + 1);
+            return { value: new AlterTableRenameTable({ newTableName: target.name }), newIndex: target.newIndex };
+        }
+
+        const source = this.parseRenameIdentifier(lexemes, index + (keyword === "column" ? 1 : 0));
+        if (this.getUnquotedKeyword(lexemes[source.newIndex]) !== "to") {
+            throw new Error(`[AlterTableParser] Expected TO after the column name at index ${source.newIndex}.`);
+        }
+
+        const target = this.parseRenameIdentifier(lexemes, source.newIndex + 1);
+        return {
+            value: new AlterTableRenameColumn({ oldColumnName: source.name, newColumnName: target.name }),
+            newIndex: target.newIndex
+        };
+    }
+
+    private static parseRenameIdentifier(lexemes: Lexeme[], index: number): { name: IdentifierString; newIndex: number } {
+        const result = FullNameParser.parseFromLexeme(lexemes, index);
+        if (result.namespaces || lexemes[result.newIndex - 1]?.type === TokenType.Dot ||
+            (result.name.name === "*" && !(result.lastTokenType & TokenType.Identifier))) {
+            throw new Error(`[AlterTableParser] Expected an unqualified identifier for RENAME at index ${index}.`);
+        }
+        return result;
     }
 
     private static parseAddColumnAction(lexemes: Lexeme[], index: number): { value: AlterTableAddColumn; newIndex: number } {
