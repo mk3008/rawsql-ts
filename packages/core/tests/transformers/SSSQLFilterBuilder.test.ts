@@ -356,7 +356,7 @@ describe('SSSQLFilterBuilder', () => {
         }));
     });
 
-    it('falls back to formatter-backed remove planning for ambiguous source spans', () => {
+    it('keeps an archived optional filter in a comment when deleting the live branch', () => {
         const builder = new SSSQLFilterBuilder();
         const sql = `
             select p.product_id
@@ -369,12 +369,12 @@ describe('SSSQLFilterBuilder', () => {
         const plan = builder.planRemove(sql, { parameterName: 'product_name', kind: 'scalar' });
 
         expect(plan.ok).toBe(true);
-        expect(plan.requiresFullReformat).toBe(true);
+        expect(plan.requiresFullReformat).toBe(false);
         expect(plan.errors).toEqual([]);
-        expect(plan.warnings).toEqual(expect.arrayContaining([
-            expect.objectContaining({ code: 'FULL_REFORMAT_REQUIRED' })
-        ]));
-        expect(normalizeSql(plan.sql ?? '')).toBe('select "p"."product_id" from "products" as "p" where "p"."active" = true');
+        expect(plan.safety.changedOnlyTargetBranches).toBe(true);
+        const deletion = 'and (:product_name is null or p.product_name = :product_name)';
+        expect(plan.edits).toMatchObject([{ start: sql.indexOf(deletion), before: deletion }]);
+        expect(plan.sql).toBe(sql.replace(deletion, ''));
     });
 
     it('reports rewrite failures as plan errors instead of throwing', () => {

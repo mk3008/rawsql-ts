@@ -1,7 +1,7 @@
 // Entry point for rawsql-ts package
 export * from './parsers/SqlParser';
 export * from './parsers/SqlTokenizer';
-export * from './parsers/SelectQueryParser';
+export { SelectQueryParser } from './parsers/SelectQueryParser';
 export type { ParseAnalysisResult } from './parsers/SelectQueryParser';
 export * from './parsers/InsertQueryParser';
 export * from './parsers/UpdateQueryParser';
