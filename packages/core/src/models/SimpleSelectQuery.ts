@@ -1,6 +1,6 @@
 import { SqlComponent } from "./SqlComponent";
 import { ForClause, FromClause, GroupByClause, HavingClause, JoinClause, JoinOnClause, LimitClause, OrderByClause, SelectClause, SourceExpression, SubQuerySource, SourceAliasExpression, WhereClause, WindowsClause as WindowClause, WithClause, CommonTable, OffsetClause, FetchClause } from "./Clause";
-import { BinaryExpression, ColumnReference, ValueComponent, SqlParameterValue } from "./ValueComponent";
+import { BinaryExpression, ColumnReference, ParenExpression, ValueComponent, SqlParameterValue } from "./ValueComponent";
 import { ValueParser } from "../parsers/ValueParser";
 import { CTENormalizer } from "../transformers/CTENormalizer";
 import { SelectableColumnCollector } from "../transformers/SelectableColumnCollector";
@@ -26,6 +26,12 @@ import type { InsertQuery } from "./InsertQuery";
 import type { UpdateQuery } from "./UpdateQuery";
 import type { DeleteQuery } from "./DeleteQuery";
 import type { MergeQuery } from "./MergeQuery";
+
+function groupDisjunction(condition: ValueComponent): ValueComponent {
+    return condition instanceof BinaryExpression && condition.operator.value.toLowerCase() === "or"
+        ? new ParenExpression(condition)
+        : condition;
+}
 
 /**
  * Represents a single SELECT statement with full clause support (WITH, JOIN, GROUP BY, etc.).
@@ -244,9 +250,9 @@ export class SimpleSelectQuery extends SqlComponent implements SelectQuery, CTEM
             this.whereClause = new WhereClause(condition);
         } else {
             this.whereClause.condition = new BinaryExpression(
-                this.whereClause.condition,
+                groupDisjunction(this.whereClause.condition),
                 'and',
-                condition
+                groupDisjunction(condition)
             );
         }
     }
