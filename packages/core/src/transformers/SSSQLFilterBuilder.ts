@@ -16,6 +16,7 @@ import {
 } from "../models/ValueComponent";
 import { SelectQueryParser } from "../parsers/SelectQueryParser";
 import { SqlTokenizer } from "../parsers/SqlTokenizer";
+import { ValueParser } from "../parsers/ValueParser";
 import { Lexeme, TokenType } from "../models/Lexeme";
 import { UpstreamSelectQueryFinder } from "./UpstreamSelectQueryFinder";
 import { ColumnReferenceCollector } from "./ColumnReferenceCollector";
@@ -23,10 +24,12 @@ import { SelectableColumnCollector, DuplicateDetectionMode } from "./SelectableC
 import { ParameterCollector } from "./ParameterCollector";
 import { CTECollector } from "./CTECollector";
 import {
+    collectSupportedOptionalConditionBranchSpans,
     collectSupportedOptionalConditionBranches,
     type SupportedOptionalConditionBranch
 } from "./PruneOptionalConditionBranches";
 import { formatSqlComponent } from "./SqlComponentFormatter";
+import { SqlFormatter } from "./SqlFormatter";
 
 export type SSSQLFilterValue = unknown;
 export type SSSQLFilterInput = Record<string, SSSQLFilterValue>;
@@ -345,14 +348,12 @@ const findMatchingParenEnd = (sql: string, start: number): number => {
     return -1;
 };
 
-// Fallback for #854: findOptionalBranchSpans, findBooleanOperatorBefore, and
-// findBooleanOperatorAfter recover minimal remove spans until the AST can expose
-// source positions for optional parenthesized OR/IS NULL branches reliably.
-// Keep regex-based rewriting limited to this fallback path.
-const findOptionalBranchSpans = (sql: string, parameterName: string): Array<{ start: number; end: number; text: string }> => {
-    const spans: Array<{ start: number; end: number; text: string }> = [];
+// Preserve conservative planning for duplicate branch-like text (including examples in comments)
+// until #854 gives optional branches their own AST source positions.
+const hasAmbiguousOptionalBranchText = (sql: string, parameterName: string): boolean => {
     const parameterNeedle = `:${parameterName.toLowerCase()}`;
     const lowerSql = sql.toLowerCase();
+    let found = false;
 
     for (let index = 0; index < sql.length; index++) {
         if (sql[index] !== "(") {
@@ -364,61 +365,17 @@ const findOptionalBranchSpans = (sql: string, parameterName: string): Array<{ st
             break;
         }
 
-        const text = sql.slice(index, end);
         const normalized = lowerSql.slice(index, end);
         if (normalized.includes(parameterNeedle) && normalized.includes(" is null") && normalized.includes(" or ")) {
-            spans.push({ start: index, end, text });
+            if (found) {
+                return true;
+            }
+            found = true;
         }
         index = end - 1;
     }
 
-    return spans;
-};
-
-const findBooleanOperatorBefore = (sql: string, start: number): { start: number; end: number; value: string } | null => {
-    const prefix = sql.slice(0, start);
-    const match = /(\s+)(and|or)(\s*)$/i.exec(prefix);
-    if (!match || match.index === undefined) {
-        return null;
-    }
-    return {
-        start: match.index,
-        end: start,
-        value: match[2]!.toLowerCase()
-    };
-};
-
-const findBooleanOperatorAfter = (sql: string, end: number): { start: number; end: number; value: string } | null => {
-    const suffix = sql.slice(end);
-    const match = /^(\s*)(and|or)(\s+)/i.exec(suffix);
-    if (!match) {
-        return null;
-    }
-    return {
-        start: end,
-        end: end + match[0].length,
-        value: match[2]!.toLowerCase()
-    };
-};
-
-const findWhereBefore = (sql: string, position: number): { start: number; end: number } | null => {
-    const lexemes = new SqlTokenizer(sql).tokenize();
-    let found: Lexeme | null = null;
-    for (const lexeme of lexemes) {
-        if ((lexeme.position?.startPosition ?? 0) >= position) {
-            break;
-        }
-        if ((lexeme.type & TokenType.Command) !== 0 && lexeme.value.toLowerCase() === "where") {
-            found = lexeme;
-        }
-    }
-    if (!found?.position) {
-        return null;
-    }
-    return {
-        start: found.position.startPosition,
-        end: found.position.endPosition
-    };
+    return false;
 };
 
 const findSourceColumnReferenceText = (sql: string, reference: ColumnReference): string => {
@@ -984,10 +941,14 @@ export class SSSQLFilterBuilder {
         return this.planRefresh(query, filters);
     }
 
+    /** API output shape review: planRemove returns the SQL and its edits. Use remove for the rewritten query model. */
     planRemove(query: SelectQuery | string, spec: SssqlRemoveSpec): SssqlRewritePlan {
         if (typeof query === "string") {
             try {
-                return this.planBranchRemoval(query, spec);
+                const plan = this.planBranchRemoval(query, spec);
+                if (plan) {
+                    return plan;
+                }
             } catch {
                 // Fall through to the conservative formatter-backed plan, which reports rewrite errors.
             }
@@ -1296,7 +1257,7 @@ export class SSSQLFilterBuilder {
         return this.buildPlanFromEdits(sourceSql, [edit], changedRegions, []);
     }
 
-    private planBranchRemoval(sourceSql: string, spec: SssqlRemoveSpec): SssqlRewritePlan {
+    private planBranchRemoval(sourceSql: string, spec: SssqlRemoveSpec): SssqlRewritePlan | null {
         const parsed = SelectQueryParser.parse(sourceSql);
         const matches = this.findMatchingBranchInfos(parsed, spec);
         if (matches.length > 1) {
@@ -1310,20 +1271,24 @@ export class SSSQLFilterBuilder {
             return this.buildPlanFromEdits(sourceSql, [], [], []);
         }
 
-        const branchSpans = findOptionalBranchSpans(sourceSql, spec.parameterName);
-        if (branchSpans.length > 1) {
-            return this.planRewrite(sourceSql, query => this.remove(query, spec));
-        }
-        const span = branchSpans[0];
-        if (!span) {
-            return this.planRewrite(sourceSql, query => this.remove(query, spec));
+        const branchSpans = collectSupportedOptionalConditionBranchSpans(sourceSql)
+            .filter(branch => branch.parameterName === spec.parameterName);
+        const [branch] = branchSpans;
+        if (branchSpans.length !== 1 || !branch || hasAmbiguousOptionalBranchText(sourceSql, spec.parameterName)) {
+            return null;
         }
 
-        const beforeOperator = findBooleanOperatorBefore(sourceSql, span.start);
-        const afterOperator = findBooleanOperatorAfter(sourceSql, span.end);
-        const where = findWhereBefore(sourceSql, span.start);
-        let start = span.start;
-        let end = span.end;
+        const { sourceRange: span, removalRange } = branch;
+        const match = matches[0]!;
+        // A nested guard can use the same parameter as the larger expression selected by remove().
+        const formatter = new SqlFormatter({ exportComment: false });
+        const candidate = unwrapParens(ValueParser.parse(span.text));
+        if (formatter.format(candidate).formattedSql !== formatter.format(unwrapParens(match.expression)).formattedSql) {
+            return null;
+        }
+
+        const { start } = removalRange;
+        let { end } = removalRange;
         const changedRegions: SssqlRewriteChangedRegion[] = [{
             kind: "target-branch",
             start: span.start,
@@ -1331,33 +1296,32 @@ export class SSSQLFilterBuilder {
             message: "Removed SSSQL optional branch."
         }];
 
-        if (beforeOperator) {
-            start = beforeOperator.start;
+        if (start < span.start) {
+            const removesWhere = removalRange.text.slice(0, 5).toLowerCase() === "where";
             changedRegions.unshift({
-                kind: "boolean-operator",
-                start: beforeOperator.start,
-                end: beforeOperator.end,
-                message: `Removed adjacent ${beforeOperator.value.toUpperCase()} before the SSSQL branch.`
+                kind: removesWhere ? "where-keyword" : "boolean-operator",
+                start,
+                end: span.start,
+                message: removesWhere
+                    ? "Removed WHERE because the SSSQL branch was the only condition."
+                    : "Removed adjacent AND before the SSSQL branch."
             });
-        } else if (afterOperator) {
-            end = afterOperator.end;
+        } else if (end > span.end) {
             changedRegions.push({
                 kind: "boolean-operator",
-                start: afterOperator.start,
-                end: afterOperator.end,
-                message: `Removed adjacent ${afterOperator.value.toUpperCase()} after the SSSQL branch.`
+                start: span.end,
+                end,
+                message: "Removed adjacent AND after the SSSQL branch."
             });
-        } else if (where) {
-            start = where.start;
-            while (end < sourceSql.length && /\s/.test(sourceSql[end]!)) {
+        } else {
+            return null;
+        }
+
+        // Keep a separator between surviving tokens and preserve the newline ending a line comment.
+        if (/\s/.test(sourceSql[start - 1] ?? "")) {
+            while (sourceSql[end] === " " || sourceSql[end] === "\t") {
                 end++;
             }
-            changedRegions.unshift({
-                kind: "where-keyword",
-                start: where.start,
-                end: where.end,
-                message: "Removed WHERE because the SSSQL branch was the only condition."
-            });
         }
 
         const edit: SssqlRewriteEdit = {
@@ -1368,13 +1332,19 @@ export class SSSQLFilterBuilder {
             kind: "delete",
             reason: "Remove the targeted SSSQL optional branch from the source SQL.",
             target: {
-                branchKind: matches[0]!.kind,
-                parameterName: matches[0]!.parameterName,
-                column: matches[0]!.target
+                branchKind: match.kind,
+                parameterName: match.parameterName,
+                column: match.target
             }
         };
 
-        return this.buildPlanFromEdits(sourceSql, [edit], changedRegions, []);
+        // A JOIN or projection can contain the same guard as an unparenthesized WHERE predicate.
+        // A token range belongs to the selected branch only if deleting it removes that AST match.
+        const plan = this.buildPlanFromEdits(sourceSql, [edit], changedRegions, []);
+        if (!plan.ok || !plan.sql || this.findMatchingBranchInfos(SelectQueryParser.parse(plan.sql), spec).length > 0) {
+            return null;
+        }
+        return plan;
     }
 
     private buildPlanFromEdits(
