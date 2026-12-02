@@ -69,6 +69,24 @@ describe('pruneOptionalConditionBranches', () => {
         expect(span.removalRange.text).toBe('AND (:brand_name IS NULL OR p.brand_name = :brand_name)');
     });
 
+    it('returns directly applicable bare WHERE ranges for both arms of a UNION', () => {
+        const predicate = ':name IS NULL OR p.name = :name';
+        const arm = 'SELECT p.id FROM products p';
+        const where = 'WHERE ' + predicate;
+        const sql = [arm + ' ' + where, 'UNION ALL', arm + ' ' + where, 'ORDER BY id'].join('\r\n');
+        const spans = collectSupportedOptionalConditionBranchSpans(sql);
+        const expectedOffsets = [sql.indexOf(where), sql.lastIndexOf(where)];
+        expect(spans).toHaveLength(expectedOffsets.length);
+        for (const [index, offset] of expectedOffsets.entries()) {
+            const { sourceRange, removalRange } = spans[index];
+            expect(sourceRange).toEqual({ start: offset + 'WHERE '.length, end: offset + where.length, text: predicate });
+            expect(removalRange).toEqual({ start: offset, end: offset + where.length, text: where });
+            const edited = sql.slice(0, removalRange.start) + sql.slice(removalRange.end);
+            const [remaining] = collectSupportedOptionalConditionBranchSpans(edited);
+            expect(remaining.removalRange.start).toBe(edited.indexOf(where));
+        }
+    });
+
     it('collects spans in source order when nested and outer queries both contain supported branches', () => {
         const sql = [
             'WITH filtered_products AS (',
@@ -115,7 +133,7 @@ describe('pruneOptionalConditionBranches', () => {
         expect(collectSupportedOptionalConditionBranchSpans(sql)).toEqual([]);
     });
 
-    it('rejects ambiguous same-parameter optional-looking ranges that are not all AST-supported pruning branches', () => {
+    it('locates the CTE branch when an unsupported outer OR uses the same parameter', () => {
         const sql = [
             'WITH filtered_products AS (',
             '  SELECT p.product_id',
@@ -129,7 +147,12 @@ describe('pruneOptionalConditionBranches', () => {
             '   OR (:brand_name IS NULL OR p.brand_name = :brand_name)'
         ].join('\n');
 
-        expect(() => collectSupportedOptionalConditionBranchSpans(sql)).toThrow(/Ambiguous source ranges/);
+        const condition = '(:brand_name IS NULL OR p.brand_name = :brand_name)';
+        const start = sql.indexOf(condition);
+        expect(collectSupportedOptionalConditionBranchSpans(sql)).toMatchObject([{
+            sourceRange: { start, end: start + condition.length, text: condition },
+            removalRange: { start: sql.indexOf('AND ' + condition), end: start + condition.length }
+        }]);
     });
 
     it('does not treat a bare guarded parameter as a supported meaningful branch candidate', () => {

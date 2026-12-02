@@ -1,3 +1,4 @@
+import { recordExpressionRange } from "./ExpressionSourceRanges";
 import { WhereClause } from "../models/Clause";
 import { Lexeme } from "../models/Lexeme";
 import { SqlTokenizer } from "./SqlTokenizer";
@@ -42,6 +43,7 @@ export class WhereClauseParser {
 
         const item = ValueParser.parseFromLexeme(lexemes, idx);
         const clause = new WhereClause(item.value);
+        recordExpressionRange(lexemes, item.value, idx, item.newIndex);
         // Set comments from the WHERE token to the clause
         clause.comments = whereTokenComments;
 

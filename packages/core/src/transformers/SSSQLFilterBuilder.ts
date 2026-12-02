@@ -16,7 +16,6 @@ import {
 } from "../models/ValueComponent";
 import { SelectQueryParser } from "../parsers/SelectQueryParser";
 import { SqlTokenizer } from "../parsers/SqlTokenizer";
-import { ValueParser } from "../parsers/ValueParser";
 import { Lexeme, TokenType } from "../models/Lexeme";
 import { UpstreamSelectQueryFinder } from "./UpstreamSelectQueryFinder";
 import { ColumnReferenceCollector } from "./ColumnReferenceCollector";
@@ -24,12 +23,11 @@ import { SelectableColumnCollector, DuplicateDetectionMode } from "./SelectableC
 import { ParameterCollector } from "./ParameterCollector";
 import { CTECollector } from "./CTECollector";
 import {
-    collectSupportedOptionalConditionBranchSpans,
     collectSupportedOptionalConditionBranches,
     type SupportedOptionalConditionBranch
 } from "./PruneOptionalConditionBranches";
 import { formatSqlComponent } from "./SqlComponentFormatter";
-import { SqlFormatter } from "./SqlFormatter";
+import { parseOptionalConditionSource } from "./OptionalConditionSource";
 
 export type SSSQLFilterValue = unknown;
 export type SSSQLFilterInput = Record<string, SSSQLFilterValue>;
@@ -311,71 +309,6 @@ const findMinimalWhereInsertPosition = (sql: string): { position: number; hasWhe
         position: tail?.position?.startPosition ?? statementEnd,
         hasWhere: false
     };
-};
-
-const findMatchingParenEnd = (sql: string, start: number): number => {
-    let depth = 0;
-    let quote: string | null = null;
-
-    for (let index = start; index < sql.length; index++) {
-        const char = sql[index]!;
-        if (quote) {
-            if (char === quote) {
-                if (quote === "'" && sql[index + 1] === "'") {
-                    index++;
-                    continue;
-                }
-                quote = null;
-            }
-            continue;
-        }
-
-        if (char === "'" || char === "\"") {
-            quote = char;
-            continue;
-        }
-        if (char === "(") {
-            depth++;
-        }
-        if (char === ")") {
-            depth--;
-            if (depth === 0) {
-                return index + 1;
-            }
-        }
-    }
-
-    return -1;
-};
-
-// Preserve conservative planning for duplicate branch-like text (including examples in comments)
-// until #854 gives optional branches their own AST source positions.
-const hasAmbiguousOptionalBranchText = (sql: string, parameterName: string): boolean => {
-    const parameterNeedle = `:${parameterName.toLowerCase()}`;
-    const lowerSql = sql.toLowerCase();
-    let found = false;
-
-    for (let index = 0; index < sql.length; index++) {
-        if (sql[index] !== "(") {
-            continue;
-        }
-
-        const end = findMatchingParenEnd(sql, index);
-        if (end < 0) {
-            break;
-        }
-
-        const normalized = lowerSql.slice(index, end);
-        if (normalized.includes(parameterNeedle) && normalized.includes(" is null") && normalized.includes(" or ")) {
-            if (found) {
-                return true;
-            }
-            found = true;
-        }
-        index = end - 1;
-    }
-
-    return false;
 };
 
 const findSourceColumnReferenceText = (sql: string, reference: ColumnReference): string => {
@@ -1258,8 +1191,8 @@ export class SSSQLFilterBuilder {
     }
 
     private planBranchRemoval(sourceSql: string, spec: SssqlRemoveSpec): SssqlRewritePlan | null {
-        const parsed = SelectQueryParser.parse(sourceSql);
-        const matches = this.findMatchingBranchInfos(parsed, spec);
+        const source = parseOptionalConditionSource(sourceSql);
+        const matches = this.findMatchingBranchInfos(source.query, spec);
         if (matches.length > 1) {
             return this.buildPlanFromEdits(sourceSql, [], [], [], [{
                 code: "REWRITE_FAILED",
@@ -1271,22 +1204,13 @@ export class SSSQLFilterBuilder {
             return this.buildPlanFromEdits(sourceSql, [], [], []);
         }
 
-        const branchSpans = collectSupportedOptionalConditionBranchSpans(sourceSql)
-            .filter(branch => branch.parameterName === spec.parameterName);
-        const [branch] = branchSpans;
-        if (branchSpans.length !== 1 || !branch || hasAmbiguousOptionalBranchText(sourceSql, spec.parameterName)) {
+        const match = matches[0]!;
+        const branch = source.rangeOf(match.expression);
+        if (!branch) {
             return null;
         }
 
         const { sourceRange: span, removalRange } = branch;
-        const match = matches[0]!;
-        // A nested guard can use the same parameter as the larger expression selected by remove().
-        const formatter = new SqlFormatter({ exportComment: false });
-        const candidate = unwrapParens(ValueParser.parse(span.text));
-        if (formatter.format(candidate).formattedSql !== formatter.format(unwrapParens(match.expression)).formattedSql) {
-            return null;
-        }
-
         const { start } = removalRange;
         let { end } = removalRange;
         const changedRegions: SssqlRewriteChangedRegion[] = [{
@@ -1338,13 +1262,8 @@ export class SSSQLFilterBuilder {
             }
         };
 
-        // A JOIN or projection can contain the same guard as an unparenthesized WHERE predicate.
-        // A token range belongs to the selected branch only if deleting it removes that AST match.
         const plan = this.buildPlanFromEdits(sourceSql, [edit], changedRegions, []);
-        if (!plan.ok || !plan.sql || this.findMatchingBranchInfos(SelectQueryParser.parse(plan.sql), spec).length > 0) {
-            return null;
-        }
-        return plan;
+        return plan.ok ? plan : null;
     }
 
     private buildPlanFromEdits(
