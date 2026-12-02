@@ -144,6 +144,9 @@
       "@humanfs/node": "0.16.8",
       "source-map-js": "1.2.2",
       "vue": "3.5.44"
+    },
+    "patchedDependencies": {
+      "typedoc@0.28.19": "patches/typedoc@0.28.19.patch"
     }
   }
 }
