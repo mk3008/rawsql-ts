@@ -26,6 +26,18 @@ export interface ParseAnalysisResult {
     remainingTokens?: string[];
 }
 
+/** Internal whole-input entry point shared by plain and source-aware SELECT parsing. */
+export function parseCompleteSelectQuery(lexemes: Lexeme[], parser = SelectQueryParser): SelectQuery {
+    const result = parser.parseFromLexeme(lexemes, 0);
+
+    // Error if there are remaining tokens
+    if (result.newIndex < lexemes.length) {
+        throw new Error(`[SelectQueryParser] Syntax error: Unexpected token "${lexemes[result.newIndex].value}" at position ${result.newIndex}. The SELECT query is complete but there are additional tokens.`);
+    }
+
+    return result.value;
+}
+
 /**
  * Legacy SELECT-only parser.
  * Prefer using SqlParser as the canonical entry point for multi-statement or mixed-statement workflows.
@@ -33,18 +45,7 @@ export interface ParseAnalysisResult {
 export class SelectQueryParser {
     // Parse SQL string to AST (was: parse)
     public static parse(query: string): SelectQuery {
-        const tokenizer = new SqlTokenizer(query);
-        const lexemes = tokenizer.readLexmes();
-
-        // Parse
-        const result = this.parseFromLexeme(lexemes, 0);
-
-        // Error if there are remaining tokens
-        if (result.newIndex < lexemes.length) {
-            throw new Error(`[SelectQueryParser] Syntax error: Unexpected token "${lexemes[result.newIndex].value}" at position ${result.newIndex}. The SELECT query is complete but there are additional tokens.`);
-        }
-
-        return result.value;
+        return parseCompleteSelectQuery(new SqlTokenizer(query).readLexemes(), this);
     }
 
     /**

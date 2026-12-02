@@ -51,8 +51,10 @@ test('planRemove removes the WHERE filter when a LEFT JOIN uses the identical pr
     const plan = builder.planRemove(sql, spec);
 
     expect(plan.ok).toBe(true);
-    expect(plan.requiresFullReformat).toBe(true);
-    expect(plan.safety.changedOnlyTargetBranches).toBe(false);
+    expect(plan.requiresFullReformat).toBe(false);
+    expect(plan.safety.changedOnlyTargetBranches).toBe(true);
+    expect(plan.edits[0].start).toBe(sql.indexOf('where :name'));
+    expect(plan.sql).toContain('left join products q on q.id = p.id and (:name is null or q.name = :name)');
     expect(builder.list(plan.sql)).toEqual([]);
     const expected = new SqlFormatter().format(builder.remove(sql, spec)).formattedSql;
     const rows = [[1, null], [2, 2], [3, null]];
@@ -70,7 +72,31 @@ test('planRemove removes the whole matched expression when its inner guard uses 
 
     expect(plan.ok).toBe(true);
     expect(plan.sql).not.toContain(':name');
-    expect(plan.requiresFullReformat).toBe(true);
-    expect(plan.safety.changedOnlyTargetBranches).toBe(false);
+    expect(plan.requiresFullReformat).toBe(false);
+    expect(plan.safety.changedOnlyTargetBranches).toBe(true);
     expect(db.exec(plan.sql)[0].values).toEqual([[1], [2], [3]]);
+});
+
+test('planRemove selects a specific WHERE branch when a CTE and the outer query reuse the parameter', () => {
+    const builder = new SSSQLFilterBuilder();
+    const inner = '(:name is null or p.name = :name)';
+    const outer = '(:name is null or q.name = :name)';
+    const sql = [
+        `with visible as (select '🍀' as label, p.* from products p where ${inner})`,
+        `select q.id, '${outer}' as example from visible q where q.active = 1 and ${outer}`,
+        'order by q.id',
+    ].join('\r\n');
+
+    expect(builder.planRemove(sql, spec).ok).toBe(false);
+    for (const [target, deletion, offset] of [
+        ['p.name', 'where ' + inner, sql.indexOf('where ' + inner)],
+        ['q.name', 'and ' + outer, sql.lastIndexOf('and ' + outer)],
+    ]) {
+        const plan = builder.planRemove(sql, { ...spec, target });
+        expect(plan.ok).toBe(true);
+        expect(plan.requiresFullReformat).toBe(false);
+        expect(plan.safety.changedOnlyTargetBranches).toBe(true);
+        expect(plan.edits).toMatchObject([{ start: offset, end: offset + deletion.length, before: deletion }]);
+        expect(plan.sql).toBe(sql.slice(0, offset) + sql.slice(offset + deletion.length));
+    }
 });

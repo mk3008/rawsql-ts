@@ -1,3 +1,4 @@
+import { recordExpressionRange } from "./ExpressionSourceRanges";
 import { Lexeme, TokenType } from "../models/Lexeme";
 import { InlineQuery, ParenExpression, ValueComponent } from "../models/ValueComponent";
 import { SelectQueryParser } from "./SelectQueryParser";
@@ -86,6 +87,7 @@ export class ParenExpressionParser {
         idx = result.newIndex;
 
         const value = new ParenExpression(result.value);
+        recordExpressionRange(lexemes, value, index, idx);
 
         // Preserve comments that trail immediately after the closing parenthesis (e.g. `(expr) -- note`).
         const closingIndex = idx - 1;
