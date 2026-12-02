@@ -101,7 +101,13 @@ export type TableConstraintKind = 'primary-key' | 'unique' | 'foreign-key' | 'ch
 export class TableConstraintDefinition extends SqlComponent {
     static kind = Symbol("TableConstraintDefinition");
     kind: TableConstraintKind;
+    /** Effective name, falling back to the inline index name for existing consumers. */
     constraintName?: IdentifierString;
+    /** Index name written after UNIQUE KEY or FOREIGN KEY. */
+    indexName?: IdentifierString;
+    /** The declared CONSTRAINT symbol for a UNIQUE or FOREIGN KEY. */
+    constraintSymbol?: IdentifierString;
+
     columns: IdentifierString[] | null;
     reference?: ReferenceDefinition;
     checkExpression?: ValueComponent;
@@ -112,6 +118,8 @@ export class TableConstraintDefinition extends SqlComponent {
     constructor(params: {
         kind: TableConstraintKind;
         constraintName?: IdentifierString;
+        indexName?: IdentifierString;
+        constraintSymbol?: IdentifierString;
         columns?: IdentifierString[] | null;
         reference?: ReferenceDefinition;
         checkExpression?: ValueComponent;
@@ -122,6 +130,28 @@ export class TableConstraintDefinition extends SqlComponent {
         super();
         this.kind = params.kind;
         this.constraintName = params.constraintName;
+        if (params.kind === "unique" || params.kind === "foreign-key") {
+            this.constraintSymbol = params.constraintSymbol;
+            if (params.indexName && !("constraintSymbol" in params)) {
+                this.constraintSymbol = params.constraintName;
+            }
+            // Legacy programmatic names used the inline position in the MySQL formatter.
+            this.indexName = params.indexName ?? (this.constraintSymbol ? undefined : params.constraintName);
+            const indexOnly = !this.constraintSymbol;
+            // Keep the original enumerable, writable name in sync with its SQL spelling.
+            Object.defineProperty(this, "constraintName", {
+                enumerable: true,
+                configurable: true,
+                get: () => this.constraintSymbol ?? this.indexName,
+                set: (name: IdentifierString | undefined) => {
+                    if (indexOnly && !this.constraintSymbol) {
+                        this.indexName = name;
+                    } else {
+                        this.constraintSymbol = name;
+                    }
+                }
+            });
+        }
         this.columns = params.columns ? [...params.columns] : null;
         this.reference = params.reference;
         this.checkExpression = params.checkExpression;

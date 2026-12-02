@@ -1,4 +1,4 @@
-import { describe, it, expect, test } from 'vitest';
+import { describe, it, expect, test, vi } from 'vitest';
 import { DDLDiffGenerator } from '../../src/transformers/DDLDiffGenerator';
 
 describe('DDLDiffGenerator', () => {
@@ -110,5 +110,28 @@ describe('DDLDiffGenerator', () => {
         });
 
         expect(diffs.length).toBe(0);
+    });
+});
+
+describe('foreign key constraint symbols', () => {
+    const table = 'CREATE TABLE child(parent_id int);';
+    const options = { dropConstraints: true, formatOptions: { preset: 'mysql' as const } };
+
+    it('keeps an index-only foreign key when the database-assigned constraint name is unknown', () => {
+        const current = table + 'ALTER TABLE child ADD FOREIGN KEY idx_parent(parent_id) REFERENCES parent(id);';
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            expect(DDLDiffGenerator.generateDiff(current, table, options)).toEqual([]);
+            expect(warn).toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('drops a foreign key by its declared constraint symbol', () => {
+        const current = table + 'ALTER TABLE child ADD CONSTRAINT fk_parent FOREIGN KEY idx_parent(parent_id) REFERENCES parent(id);';
+        const diff = DDLDiffGenerator.generateDiff(current, table, options);
+        expect(diff).toHaveLength(1);
+        expect(diff[0]).toContain('drop constraint `fk_parent`');
     });
 });

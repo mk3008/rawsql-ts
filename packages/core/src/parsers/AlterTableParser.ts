@@ -13,12 +13,11 @@ import {
 } from "../models/DDLStatements";
 import {
     TableConstraintDefinition,
-    ReferenceDefinition,
     TableConstraintKind
 } from "../models/CreateTableQuery";
 import { Lexeme, TokenType } from "../models/Lexeme";
 import { CreateTableParser } from "./CreateTableParser";
-import { parseReferenceOptions } from "./ReferenceOptionsParser";
+import { parseTableKeyConstraint } from "./TableKeyConstraintParser";
 import { FullNameParser } from "./FullNameParser";
 import { QualifiedName, IdentifierString, RawString, ValueComponent } from "../models/ValueComponent";
 import { ValueParser } from "./ValueParser";
@@ -429,51 +428,9 @@ export class AlterTableParser {
         }
         const value = token.value.toLowerCase();
 
-        if (value === "primary key") {
-            idx++;
-            const listResult = this.parseIdentifierList(lexemes, idx);
-            idx = listResult.newIndex;
-            return {
-                constraint: new TableConstraintDefinition({
-                    kind: "primary-key",
-                    constraintName,
-                    columns: listResult.identifiers
-                }),
-                newIndex: idx
-            };
-        }
-
-        if (value === "unique" || value === "unique key") {
-            idx++;
-            const listResult = this.parseIdentifierList(lexemes, idx);
-            idx = listResult.newIndex;
-            return {
-                constraint: new TableConstraintDefinition({
-                    kind: "unique",
-                    constraintName,
-                    columns: listResult.identifiers
-                }),
-                newIndex: idx
-            };
-        }
-
-        if (value === "foreign key") {
-            idx++;
-            const listResult = this.parseIdentifierList(lexemes, idx);
-            idx = listResult.newIndex;
-            const referenceResult = this.parseReferenceDefinition(lexemes, idx);
-            idx = referenceResult.newIndex;
-            return {
-                constraint: new TableConstraintDefinition({
-                    kind: "foreign-key",
-                    constraintName,
-                    columns: listResult.identifiers,
-                    reference: referenceResult.reference,
-                    deferrable: referenceResult.reference.deferrable,
-                    initially: referenceResult.reference.initially
-                }),
-                newIndex: idx
-            };
+        const key = parseTableKeyConstraint(lexemes, idx, constraintName, "AlterTableParser");
+        if (key) {
+            return { constraint: key.value, newIndex: key.newIndex };
         }
 
         if (value === "check") {
@@ -499,59 +456,6 @@ export class AlterTableParser {
                 rawClause: new RawString(rawText)
             }),
             newIndex: rawEnd
-        };
-    }
-
-    private static parseIdentifierList(lexemes: Lexeme[], index: number): { identifiers: IdentifierString[]; newIndex: number } {
-        let idx = index;
-        const identifiers: IdentifierString[] = [];
-
-        if (lexemes[idx]?.type !== TokenType.OpenParen) {
-            throw new Error(`[AlterTableParser] Expected '(' to start identifier list at index ${idx}.`);
-        }
-        idx++;
-
-        while (idx < lexemes.length) {
-            const nameResult = FullNameParser.parseFromLexeme(lexemes, idx);
-            identifiers.push(nameResult.name);
-            idx = nameResult.newIndex;
-
-            if (lexemes[idx]?.type === TokenType.Comma) {
-                idx++;
-                continue;
-            }
-
-            if (lexemes[idx]?.type === TokenType.CloseParen) {
-                idx++;
-                break;
-            }
-        }
-
-        return { identifiers, newIndex: idx };
-    }
-
-    private static parseReferenceDefinition(lexemes: Lexeme[], index: number): { reference: ReferenceDefinition; newIndex: number } {
-        let idx = index;
-        if (lexemes[idx]?.value.toLowerCase() !== "references") {
-            throw new Error(`[AlterTableParser] Expected REFERENCES clause at index ${idx}.`);
-        }
-        idx++;
-
-        const tableResult = FullNameParser.parseFromLexeme(lexemes, idx);
-        const targetTable = new QualifiedName(tableResult.namespaces, tableResult.name);
-        idx = tableResult.newIndex;
-
-        let columns: IdentifierString[] | null = null;
-        if (lexemes[idx]?.type === TokenType.OpenParen) {
-            const listResult = this.parseIdentifierList(lexemes, idx);
-            columns = listResult.identifiers;
-            idx = listResult.newIndex;
-        }
-
-        const { options, newIndex } = parseReferenceOptions(lexemes, idx);
-        return {
-            reference: new ReferenceDefinition({ targetTable, columns, ...options }),
-            newIndex
         };
     }
 
