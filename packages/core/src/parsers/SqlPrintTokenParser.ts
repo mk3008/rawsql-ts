@@ -3620,46 +3620,37 @@ export class SqlPrintTokenParser implements SqlComponentVisitor<SqlPrintToken> {
         };
 
         const useMysqlConstraintStyle = this.constraintStyle === 'mysql';
-        const inlineNameKinds = new Set<TableConstraintDefinition['kind']>(['primary-key', 'unique', 'foreign-key']);
-        const shouldInlineConstraintName = useMysqlConstraintStyle && !!arg.constraintName && inlineNameKinds.has(arg.kind);
-
-        if (arg.constraintName && !shouldInlineConstraintName) {
+        const mysqlKey = useMysqlConstraintStyle && (arg.kind === 'primary-key' || arg.kind === 'unique' || arg.kind === 'foreign-key');
+        const symbol = mysqlKey ? arg.constraintSymbol : arg.constraintName;
+        const inlineName = useMysqlConstraintStyle ? arg.indexName : undefined;
+        if (symbol) {
             appendKeyword('constraint');
-            token.innerTokens.push(SqlPrintTokenParser.SPACE_TOKEN);
-            token.innerTokens.push(arg.constraintName.accept(this));
+            appendComponent(symbol);
         }
 
         switch (arg.kind) {
             case 'primary-key':
                 appendKeyword('primary key');
-                if (shouldInlineConstraintName && arg.constraintName) {
-                    token.innerTokens.push(SqlPrintTokenParser.SPACE_TOKEN);
-                    token.innerTokens.push(arg.constraintName.accept(this));
+                if (useMysqlConstraintStyle && arg.constraintName) {
+                    appendComponent(arg.constraintName);
                 }
                 appendColumns(arg.columns ?? []);
                 break;
             case 'unique':
-                if (useMysqlConstraintStyle) {
-                    appendKeyword('unique key');
-                    if (shouldInlineConstraintName && arg.constraintName) {
-                        token.innerTokens.push(SqlPrintTokenParser.SPACE_TOKEN);
-                        token.innerTokens.push(arg.constraintName.accept(this));
-                    }
-                } else {
-                    appendKeyword('unique');
+                appendKeyword(useMysqlConstraintStyle ? 'unique key' : 'unique');
+                if (inlineName) {
+                    appendComponent(inlineName);
                 }
                 appendColumns(arg.columns ?? []);
                 break;
             case 'foreign-key':
                 appendKeyword('foreign key');
-                if (shouldInlineConstraintName && arg.constraintName) {
-                    token.innerTokens.push(SqlPrintTokenParser.SPACE_TOKEN);
-                    token.innerTokens.push(arg.constraintName.accept(this));
+                if (inlineName) {
+                    appendComponent(inlineName);
                 }
                 appendColumns(arg.columns ?? []);
                 if (arg.reference) {
-                    token.innerTokens.push(SqlPrintTokenParser.SPACE_TOKEN);
-                    token.innerTokens.push(arg.reference.accept(this));
+                    appendComponent(arg.reference);
                 }
                 break;
             case 'check':

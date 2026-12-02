@@ -184,12 +184,15 @@ export class DDLDiffGenerator {
                 if (tableModel) {
                     for (const action of ast.actions) {
                         if (action instanceof AlterTableAddConstraint) {
-                            const formatted = formatter.format(action.constraint).formattedSql;
+                            const constraint = action.constraint;
+                            const formatted = formatter.format(constraint).formattedSql;
+                            // An inline FOREIGN KEY index name cannot identify the constraint to drop.
+                            const name = constraint.kind === 'foreign-key' ? constraint.constraintSymbol : constraint.constraintName;
                             tableModel.constraints.push({
-                                name: action.constraint.constraintName?.name,
-                                kind: action.constraint.kind,
-                                definition: action.constraint,
-                                formatted: formatted
+                                name: name?.name,
+                                kind: constraint.kind,
+                                definition: constraint,
+                                formatted
                             });
                         } else if (action instanceof AlterTableAddColumn) {
                             tableModel.columns.set(action.column.name.name, {
@@ -245,24 +248,12 @@ export class DDLDiffGenerator {
         // Else, match by formatted definition (ignoring name in formatting if possible, but SqlFormatter prints name).
         // To compare by definition ignoring name, we might need to strip name from definition before formatting.
 
-        const formatter = new SqlFormatter({ keywordCase: 'none' });
-
-        const getConstraintSignature = (c: ConstraintModel) => {
-            if (options.checkConstraintNames) {
-                // Special handling for PRIMARY KEY: ignore name difference
-                if (c.kind === 'primary-key') {
-                    // Strip "CONSTRAINT name" prefix, handling both quoted and unquoted names
-                    // Match: CONSTRAINT "name" or CONSTRAINT name (case-insensitive)
-                    const sig = c.formatted.replace(/^constraint\s+("[^"]+"|[^\s]+)\s+/i, '').trim();
-                    return sig;
-                }
-                return c.name || c.formatted; // Fallback if no name?
+        const getConstraintSignature = (constraint: ConstraintModel) => {
+            if (options.checkConstraintNames && constraint.name && constraint.kind !== 'primary-key') {
+                return constraint.name;
             }
-            // Remove name from definition for comparison
-            // "CONSTRAINT name PRIMARY KEY ..." vs "PRIMARY KEY ..."
-            // If we format it, it might include CONSTRAINT name.
-            // We can regex remove it?
-            return c.formatted.replace(/^constraint\s+("[^"]+"|[^\s]+)\s+/i, '').trim();
+            // Compare unnamed constraints and primary keys by definition, ignoring their displayed name.
+            return constraint.formatted.replace(/^constraint\s+("[^"]+"|[^\s]+)\s+/i, '').trim();
         };
 
         const currentSignatures = new Set(current.constraints.map(getConstraintSignature));

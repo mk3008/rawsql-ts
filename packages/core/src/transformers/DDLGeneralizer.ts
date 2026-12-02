@@ -100,12 +100,14 @@ export class DDLGeneralizer {
             case 'unique':
                 return new TableConstraintDefinition({
                     kind: 'unique',
+                    constraintSymbol: constraint.constraintName,
                     columns: [columnName],
                     ...baseParams
                 });
             case 'references':
                 return new TableConstraintDefinition({
                     kind: 'foreign-key',
+                    constraintSymbol: constraint.constraintName,
                     columns: [columnName],
                     reference: constraint.reference,
                     ...baseParams

@@ -5,17 +5,16 @@ import {
     TableColumnDefinition,
     TableConstraintDefinition,
     ColumnConstraintDefinition,
-    ReferenceDefinition,
     ColumnConstraintKind,
     TableConstraintKind
 } from "../models/CreateTableQuery";
 import { Lexeme, TokenType } from "../models/Lexeme";
-import { parseReferenceOptions } from "./ReferenceOptionsParser";
+import { parseReferenceDefinition, parseTableKeyConstraint } from "./TableKeyConstraintParser";
 import { FullNameParser } from "./FullNameParser";
 import type { SelectQuery } from "../models/SelectQuery";
 import { FunctionExpressionParser } from "./FunctionExpressionParser";
 import { ValueParser } from "./ValueParser";
-import { IdentifierString, RawString, TypeValue, ValueComponent, QualifiedName } from "../models/ValueComponent";
+import { IdentifierString, RawString, TypeValue, ValueComponent } from "../models/ValueComponent";
 import { joinLexemeValues } from "../utils/ParserStringUtils";
 
 interface QualifiedNameResult {
@@ -31,11 +30,6 @@ interface ColumnParseResult {
 
 interface TableConstraintParseResult {
     value: TableConstraintDefinition;
-    newIndex: number;
-}
-
-interface ReferenceParseResult {
-    value: ReferenceDefinition;
     newIndex: number;
 }
 
@@ -424,7 +418,7 @@ export class CreateTableParser {
 
         // Parse REFERENCES clause.
         if (value === "references") {
-            const referenceResult = this.parseReferenceDefinition(lexemes, idx);
+            const referenceResult = parseReferenceDefinition(lexemes, idx, "CreateTableParser");
             idx = referenceResult.newIndex;
             return {
                 value: new ColumnConstraintDefinition({
@@ -501,67 +495,9 @@ export class CreateTableParser {
 
         const value = token.value.toLowerCase();
 
-        if (value === "primary key") {
-            idx++;
-            const { identifiers, newIndex } = this.parseIdentifierList(lexemes, idx);
-            idx = newIndex;
-            return {
-                value: new TableConstraintDefinition({
-                    kind: "primary-key",
-                    constraintName,
-                    columns: identifiers
-                }),
-                newIndex: idx
-            };
-        }
-
-        if (value === "unique" || value === "unique key") {
-            idx++;
-            let inlineKeyName: IdentifierString | undefined;
-            if (idx < lexemes.length &&
-                lexemes[idx].value !== "(" &&
-                !(lexemes[idx].type & TokenType.Command)) {
-                const inlineNameResult = this.parseQualifiedName(lexemes, idx);
-                inlineKeyName = inlineNameResult.name;
-                idx = inlineNameResult.newIndex;
-            }
-            const { identifiers, newIndex } = this.parseIdentifierList(lexemes, idx);
-            idx = newIndex;
-            return {
-                value: new TableConstraintDefinition({
-                    kind: "unique",
-                    constraintName: constraintName ?? inlineKeyName,
-                    columns: identifiers
-                }),
-                newIndex: idx
-            };
-        }
-
-        if (value === "foreign key") {
-            idx++;
-            let inlineKeyName: IdentifierString | undefined;
-            if (idx < lexemes.length &&
-                lexemes[idx].value !== "(" &&
-                !(lexemes[idx].type & TokenType.Command)) {
-                const inlineNameResult = this.parseQualifiedName(lexemes, idx);
-                inlineKeyName = inlineNameResult.name;
-                idx = inlineNameResult.newIndex;
-            }
-            const { identifiers, newIndex } = this.parseIdentifierList(lexemes, idx);
-            idx = newIndex;
-            const referenceResult = this.parseReferenceDefinition(lexemes, idx);
-            idx = referenceResult.newIndex;
-            return {
-                value: new TableConstraintDefinition({
-                    kind: "foreign-key",
-                    constraintName: constraintName ?? inlineKeyName,
-                    columns: identifiers,
-                    reference: referenceResult.value,
-                    deferrable: referenceResult.value.deferrable,
-                    initially: referenceResult.value.initially
-                }),
-                newIndex: idx
-            };
+        const key = parseTableKeyConstraint(lexemes, idx, constraintName, "CreateTableParser");
+        if (key) {
+            return key;
         }
 
         if (value === "check") {
@@ -588,61 +524,6 @@ export class CreateTableParser {
                 rawClause: new RawString(rawText)
             }),
             newIndex: rawEnd
-        };
-    }
-
-    private static parseIdentifierList(lexemes: Lexeme[], index: number): { identifiers: IdentifierString[]; newIndex: number } {
-        let idx = index;
-        const identifiers: IdentifierString[] = [];
-
-        if (lexemes[idx]?.type !== TokenType.OpenParen) {
-            throw new Error(`[CreateTableParser] Expected '(' to start identifier list at index ${idx}.`);
-        }
-        idx++;
-
-        while (idx < lexemes.length) {
-            const nameResult = this.parseQualifiedName(lexemes, idx);
-            identifiers.push(nameResult.name);
-            idx = nameResult.newIndex;
-
-            if (lexemes[idx]?.type === TokenType.Comma) {
-                idx++;
-                continue;
-            }
-
-            if (lexemes[idx]?.type === TokenType.CloseParen) {
-                idx++;
-                break;
-            }
-        }
-
-        return { identifiers, newIndex: idx };
-    }
-
-    private static parseReferenceDefinition(lexemes: Lexeme[], index: number): ReferenceParseResult {
-        let idx = index;
-
-        if (lexemes[idx]?.value.toLowerCase() !== "references") {
-            throw new Error(`[CreateTableParser] Expected REFERENCES clause at index ${idx}.`);
-        }
-        idx++;
-
-        const tableNameResult = this.parseQualifiedName(lexemes, idx);
-        idx = tableNameResult.newIndex;
-        const targetTable = new QualifiedName(tableNameResult.namespaces, tableNameResult.name);
-
-        // Parse optional column list in the REFERENCES clause.
-        let columns: IdentifierString[] | null = null;
-        if (lexemes[idx]?.type === TokenType.OpenParen) {
-            const listResult = this.parseIdentifierList(lexemes, idx);
-            columns = listResult.identifiers;
-            idx = listResult.newIndex;
-        }
-
-        const { options, newIndex } = parseReferenceOptions(lexemes, idx);
-        return {
-            value: new ReferenceDefinition({ targetTable, columns, ...options }),
-            newIndex
         };
     }
 
