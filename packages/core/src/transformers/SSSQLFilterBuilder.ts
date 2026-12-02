@@ -270,45 +270,21 @@ const isClauseBoundary = (lexeme: Lexeme): boolean => {
         && clauseBoundaryCommands.has(lexeme.value.toLowerCase());
 };
 
-const findMinimalWhereInsertPosition = (sql: string): { position: number; hasWhere: boolean } => {
+const findNewWherePosition = (sql: string): number => {
     const lexemes = new SqlTokenizer(sql).tokenize();
-    const statementEnd = getStatementEndPosition(sql);
-    const topLevelLexemes: Array<{ lexeme: Lexeme; index: number }> = [];
     let depth = 0;
-
-    for (let index = 0; index < lexemes.length; index += 1) {
-        const lexeme = lexemes[index]!;
-        if ((lexeme.type & TokenType.CloseParen) !== 0) {
-            depth = Math.max(0, depth - 1);
-        }
-        if (depth === 0) {
-            topLevelLexemes.push({ lexeme, index });
+    for (const lexeme of lexemes) {
+        if (depth === 0 && isClauseBoundary(lexeme)) {
+            return lexeme.position!.startPosition;
         }
         if ((lexeme.type & TokenType.OpenParen) !== 0) {
-            depth += 1;
+            depth++;
+        } else if ((lexeme.type & TokenType.CloseParen) !== 0) {
+            depth--;
         }
     }
-
-    const where = topLevelLexemes.find(entry =>
-        (entry.lexeme.type & TokenType.Command) !== 0 && entry.lexeme.value.toLowerCase() === "where"
-    );
-
-    if (where) {
-        const tail = topLevelLexemes
-            .filter(entry => entry.index > where.index)
-            .map(entry => entry.lexeme)
-            .find(isClauseBoundary);
-        return {
-            position: tail?.position?.startPosition ?? statementEnd,
-            hasWhere: true
-        };
-    }
-
-    const tail = topLevelLexemes.map(entry => entry.lexeme).find(isClauseBoundary);
-    return {
-        position: tail?.position?.startPosition ?? statementEnd,
-        hasWhere: false
-    };
+    const end = getStatementEndPosition(sql);
+    return Math.min(end, lexemes[lexemes.length - 1]?.position?.endPosition ?? end);
 };
 
 const findSourceColumnReferenceText = (sql: string, reference: ColumnReference): string => {
@@ -808,6 +784,7 @@ export class SSSQLFilterBuilder {
         return collectSupportedOptionalConditionBranches(parsed).map(getBranchInfo);
     }
 
+    /** API output shape review: source edits and their SQL describe the same filter as the scaffold query model. */
     planScaffold(query: SelectQuery | string, filters: SSSQLFilterInput): SssqlRewritePlan {
         if (typeof query === "string") {
             const entries = Object.entries(filters);
@@ -1070,7 +1047,8 @@ export class SSSQLFilterBuilder {
     }
 
     private planScalarInsert(sourceSql: string, spec: SssqlScalarScaffoldSpec): SssqlRewritePlan {
-        const parsed = SelectQueryParser.parse(sourceSql);
+        const source = parseOptionalConditionSource(sourceSql);
+        const parsed = source.query;
         const target = this.resolveTarget(parsed, spec.target);
         if (target.query !== parsed) {
             return this.planRewrite(sourceSql, query => this.scaffoldBranch(query, spec));
@@ -1089,7 +1067,7 @@ export class SSSQLFilterBuilder {
             return this.buildPlanFromEdits(sourceSql, [], [], []);
         }
 
-        return this.buildMinimalInsertPlan(sourceSql, branchSql, {
+        return this.buildMinimalInsertPlan(sourceSql, source, branchSql, {
             branchKind: "scalar",
             parameterName,
             column: targetColumnText
@@ -1105,7 +1083,8 @@ export class SSSQLFilterBuilder {
             throw new Error("SSSQL EXISTS/NOT EXISTS scaffold requires at least one anchorColumn.");
         }
 
-        const parsed = SelectQueryParser.parse(sourceSql);
+        const source = parseOptionalConditionSource(sourceSql);
+        const parsed = source.query;
         const anchorTargets = spec.anchorColumns.map(anchorColumn => this.resolveTarget(parsed, anchorColumn));
         const targetQueries = [...new Set(anchorTargets.map(target => target.query))];
         if (targetQueries.length !== 1) {
@@ -1136,7 +1115,7 @@ export class SSSQLFilterBuilder {
             return this.buildPlanFromEdits(sourceSql, [], [], []);
         }
 
-        return this.buildMinimalInsertPlan(sourceSql, branchSql, {
+        return this.buildMinimalInsertPlan(sourceSql, source, branchSql, {
             branchKind: spec.kind,
             parameterName,
             column: sourceColumns.join(", ")
@@ -1145,49 +1124,53 @@ export class SSSQLFilterBuilder {
 
     private buildMinimalInsertPlan(
         sourceSql: string,
+        source: ReturnType<typeof parseOptionalConditionSource>,
         branchSql: string,
         target: SssqlRewriteEditTarget
     ): SssqlRewritePlan {
-        const insertPosition = findMinimalWhereInsertPosition(sourceSql);
-        const needsLeadingSpace = insertPosition.position === 0
-            || !/\s/.test(sourceSql[insertPosition.position - 1]!);
-        const prefix = `${needsLeadingSpace ? " " : ""}${insertPosition.hasWhere ? "and" : "where"} `;
-        const suffix = insertPosition.position < getStatementEndPosition(sourceSql) ? " " : "";
+        const condition = source.query instanceof SimpleSelectQuery ? source.query.whereClause?.condition : undefined;
+        const range = condition && source.rangeOf(condition)?.sourceRange;
+        if (condition && !range) {
+            throw new Error("Could not locate the existing WHERE condition.");
+        }
+        const position = range?.end ?? findNewWherePosition(sourceSql);
+        const wrap = condition && isBinaryOperator(condition, "or");
+        const space = /\s/.test(sourceSql[position - 1] ?? "") ? "" : " ";
+        const prefix = wrap ? ") and " : space + (range ? "and " : "where ");
+        const suffix = position < sourceSql.length && !/[\s;]/.test(sourceSql[position]) ? " " : "";
         const branchLabel = target.branchKind === "scalar" ? "scalar" : target.branchKind;
         const edit: SssqlRewriteEdit = {
-            start: insertPosition.position,
-            end: insertPosition.position,
+            start: position,
+            end: position,
             before: "",
             after: `${prefix}${branchSql}${suffix}`,
             kind: "insert",
-            reason: insertPosition.hasWhere
+            reason: range
                 ? `Append SSSQL ${branchLabel} branch to the existing WHERE clause.`
                 : `Create a WHERE clause for the SSSQL ${branchLabel} branch.`,
             target
         };
-        const changedRegions: SssqlRewriteChangedRegion[] = [{
-            kind: "target-branch",
-            start: edit.start + prefix.length,
-            end: edit.start + edit.after.length - suffix.length,
-            message: `Inserted SSSQL ${branchLabel} optional branch.`
-        }];
-        if (insertPosition.hasWhere) {
-            changedRegions.unshift({
-                kind: "boolean-operator",
-                start: edit.start,
-                end: edit.start + prefix.length,
-                message: `Inserted AND before the SSSQL ${branchLabel} branch.`
-            });
-        } else {
-            changedRegions.unshift({
-                kind: "where-keyword",
-                start: edit.start,
-                end: edit.start + prefix.length,
-                message: `Inserted WHERE before the SSSQL ${branchLabel} branch.`
-            });
+        const start = position + (wrap ? 1 : 0);
+        const connectiveStart = start + (wrap ? 1 : 0);
+        const changedRegions: SssqlRewriteChangedRegion[] = [
+            {
+                kind: range ? "boolean-operator" : "where-keyword", start: connectiveStart, end: start + prefix.length,
+                message: range ? `Inserted AND before the SSSQL ${branchLabel} branch.` : `Inserted WHERE before the SSSQL ${branchLabel} branch.`
+            },
+            {
+                kind: "target-branch", start: start + prefix.length, end: start + prefix.length + branchSql.length,
+                message: `Inserted SSSQL ${branchLabel} optional branch.`
+            }
+        ];
+        const edits = [edit];
+        if (wrap && range) {
+            edits.unshift({ start: range.start, end: range.start, before: "", after: "(", kind: "insert", target });
+            changedRegions.unshift(
+                { kind: "parentheses", start: range.start, end: range.start + 1 },
+                { kind: "parentheses", start, end: start + 1 }
+            );
         }
-
-        return this.buildPlanFromEdits(sourceSql, [edit], changedRegions, []);
+        return this.buildPlanFromEdits(sourceSql, edits, changedRegions, []);
     }
 
     private planBranchRemoval(sourceSql: string, spec: SssqlRemoveSpec): SssqlRewritePlan | null {
