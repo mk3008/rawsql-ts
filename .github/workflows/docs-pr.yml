@@ -1,0 +1,59 @@
+name: Docs PR check
+
+on:
+  pull_request:
+    branches: [ main, develop ]
+    paths:
+      - 'package.json'
+      - 'packages/core/package.json'
+      - 'packages/testkit-core/package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.npmrc'
+      - 'patches/**'
+      - 'typedoc.json'
+      - 'tsconfig.json'
+      - 'packages/core/tsconfig.json'
+      - 'packages/testkit-core/tsconfig.build.json'
+      - 'packages/core/src/**'
+      - 'packages/testkit-core/src/**'
+      - 'scripts/sync-rawsql-dist.js'
+      - 'scripts/postprocess-docs.mjs'
+      - 'docs/**'
+      - '!docs/api/**'
+      - '.github/workflows/docs.yml'
+      - '.github/workflows/docs-pr.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build workspace packages
+        run: |
+          pnpm --filter rawsql-ts run build
+          pnpm --filter @rawsql-ts/testkit-core run build
+
+      - name: Build and verify documentation
+        run: |
+          pnpm run docs:build
+          test -s docs/.vitepress/dist/index.html
+          test -s docs/.vitepress/dist/api/index.html
+          test -s docs/.vitepress/dist/api/classes/SqlParser.html

@@ -1,0 +1,14 @@
+diff --git a/dist/lib/utils/fs.js b/dist/lib/utils/fs.js
+index 956605e164ba166e21da2868672e0c744ba6e95f..42872b2ffea755357c136caf392462e70c3e59eb 100644
+--- a/dist/lib/utils/fs.js
++++ b/dist/lib/utils/fs.js
+@@ -208,7 +208,8 @@ export function glob(pattern, root, options = {}) {
+                 !shouldIncludeNodeModules) {
+                 return false;
+             }
+-            return mini.set.some((row) => mini.matchOne(childPath, row, /* partial */ true));
++            // Use the public partial matcher, but ignore negation when choosing directories.
++            return mini.match(childPath.join("/"), /* partial */ true) !== mini.negate;
+         },
+         matchDirectories: options.includeDirectories,
+         followSymlinks: options.followSymlinks,
