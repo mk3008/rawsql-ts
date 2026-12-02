@@ -14,14 +14,11 @@ import {
 import {
     TableConstraintDefinition,
     ReferenceDefinition,
-    MatchType,
-    ReferentialAction,
-    ConstraintDeferrability,
-    ConstraintInitially,
     TableConstraintKind
 } from "../models/CreateTableQuery";
 import { Lexeme, TokenType } from "../models/Lexeme";
 import { CreateTableParser } from "./CreateTableParser";
+import { parseReferenceOptions } from "./ReferenceOptionsParser";
 import { FullNameParser } from "./FullNameParser";
 import { QualifiedName, IdentifierString, RawString, ValueComponent } from "../models/ValueComponent";
 import { ValueParser } from "./ValueParser";
@@ -37,30 +34,6 @@ export class AlterTableParser {
         "unique key",
         "foreign key",
         "check"
-    ]);
-
-    private static readonly MATCH_KEYWORDS = new Map<string, MatchType>([
-        ["match full", "full"],
-        ["match partial", "partial"],
-        ["match simple", "simple"]
-    ]);
-
-    private static readonly REFERENTIAL_ACTIONS = new Map<string, ReferentialAction>([
-        ["cascade", "cascade"],
-        ["restrict", "restrict"],
-        ["no action", "no action"],
-        ["set null", "set null"],
-        ["set default", "set default"]
-    ]);
-
-    private static readonly DEFERRABILITY_KEYWORDS = new Map<string, ConstraintDeferrability>([
-        ["deferrable", "deferrable"],
-        ["not deferrable", "not deferrable"]
-    ]);
-
-    private static readonly INITIALLY_KEYWORDS = new Map<string, ConstraintInitially>([
-        ["initially immediate", "immediate"],
-        ["initially deferred", "deferred"]
     ]);
 
     public static parse(sql: string): AlterTableStatement {
@@ -575,71 +548,10 @@ export class AlterTableParser {
             idx = listResult.newIndex;
         }
 
-        let matchType: MatchType = null;
-        let onDelete: ReferentialAction | null = null;
-        let onUpdate: ReferentialAction | null = null;
-        let deferrable: ConstraintDeferrability = null;
-        let initially: ConstraintInitially = null;
-
-        while (idx < lexemes.length) {
-            const current = lexemes[idx].value.toLowerCase();
-
-            if (this.MATCH_KEYWORDS.has(current)) {
-                matchType = this.MATCH_KEYWORDS.get(current)!;
-                idx++;
-                continue;
-            }
-
-            if (current === "match") {
-                idx++;
-                const descriptor = lexemes[idx]?.value.toLowerCase() ?? "";
-                matchType = descriptor as MatchType;
-                idx++;
-                continue;
-            }
-
-            if (current === "on delete") {
-                idx++;
-                const action = lexemes[idx]?.value.toLowerCase() ?? "";
-                onDelete = this.REFERENTIAL_ACTIONS.get(action) ?? null;
-                idx++;
-                continue;
-            }
-
-            if (current === "on update") {
-                idx++;
-                const action = lexemes[idx]?.value.toLowerCase() ?? "";
-                onUpdate = this.REFERENTIAL_ACTIONS.get(action) ?? null;
-                idx++;
-                continue;
-            }
-
-            if (this.DEFERRABILITY_KEYWORDS.has(current)) {
-                deferrable = this.DEFERRABILITY_KEYWORDS.get(current)!;
-                idx++;
-                continue;
-            }
-
-            if (this.INITIALLY_KEYWORDS.has(current)) {
-                initially = this.INITIALLY_KEYWORDS.get(current)!;
-                idx++;
-                continue;
-            }
-
-            break;
-        }
-
+        const { options, newIndex } = parseReferenceOptions(lexemes, idx);
         return {
-            reference: new ReferenceDefinition({
-                targetTable,
-                columns,
-                matchType,
-                onDelete,
-                onUpdate,
-                deferrable,
-                initially
-            }),
-            newIndex: idx
+            reference: new ReferenceDefinition({ targetTable, columns, ...options }),
+            newIndex
         };
     }
 
