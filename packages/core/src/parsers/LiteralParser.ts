@@ -2,6 +2,20 @@ import { Lexeme } from "../models/Lexeme";
 import { LiteralValue, RawString, ValueComponent } from "../models/ValueComponent";
 import { literalKeywordParser } from "../tokenReaders/LiteralTokenReader";
 
+const preserveNumericText = new WeakSet<Lexeme[]>();
+
+// JSON arguments previously kept their SQL numeric spelling, including precision
+// and the distinction between integer, decimal and exponent literals.
+export function withExactNumericLiterals<T>(lexemes: Lexeme[], parse: () => T): T {
+    if (preserveNumericText.has(lexemes)) return parse();
+    preserveNumericText.add(lexemes);
+    try {
+        return parse();
+    } finally {
+        preserveNumericText.delete(lexemes);
+    }
+}
+
 export class LiteralParser {
     public static parseFromLexeme(lexemes: Lexeme[], index: number): { value: ValueComponent; newIndex: number } {
         // Process literal value
@@ -20,7 +34,8 @@ export class LiteralParser {
         if (/^[+-]?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(valueText)) {
             parsedValue = Number(valueText);
             idx++
-            const value = new LiteralValue(parsedValue);
+            const keepSource = preserveNumericText.has(lexemes) && String(parsedValue) !== valueText;
+            const value = new LiteralValue(keepSource ? valueText : parsedValue);
             return { value, newIndex: idx };
         }
         // Otherwise, treat it as a string

@@ -4,6 +4,7 @@ import { SelectQuery } from "../models/SelectQuery";
 import { OrderByClause } from "../models/Clause";
 import { OverExpressionParser } from "./OverExpressionParser";
 import { ValueParser } from "./ValueParser";
+import { withExactNumericLiterals } from "./LiteralParser";
 import { FullNameParser } from "./FullNameParser";
 import { SelectQueryParser } from "./SelectQueryParser";
 import { OrderByClauseParser } from "./OrderByClauseParser";
@@ -181,11 +182,8 @@ export class FunctionExpressionParser {
                 arg = { value: result.value, newIndex: result.newIndex };
                 closingComments = result.closingComments;
             } else if (this.SQL_JSON_CONSTRUCTORS.has(functionName)) {
-                // SQL/JSON constructor arguments contain VALUE pairs and ON NULL/RETURNING
-                // clauses that do not fit the current function-argument AST. Preserve the
-                // source fragment until #866 adds structured SQL/JSON constructor nodes.
-                const result = this.parseRawFunctionArguments(lexemes, idx);
-                arg = { value: result.argument, newIndex: result.newIndex };
+                const result = this.parseJsonConstructorArguments(functionName, lexemes, idx);
+                arg = result;
                 closingComments = result.closingComments;
             } else if (this.AGGREGATE_FUNCTIONS_WITH_ORDER_BY.has(functionName)) {
                 // Use special aggregate function argument parser with comment capture
@@ -303,12 +301,31 @@ export class FunctionExpressionParser {
         return { value, closingComments, newIndex: idx };
     }
 
+    private static parseJsonConstructorArguments(functionName: string, lexemes: Lexeme[], index: number) {
+        const first = lexemes[index + 1];
+        const startsWithClause = first?.type === TokenType.Command &&
+            ["select", "values", "with", "returning"].includes(first.value);
+        if ((functionName === "json_array" || functionName === "json_object") && !startsWithClause) {
+            try {
+                const parsed = withExactNumericLiterals(lexemes, () => this.parseArgumentWithComments(lexemes, index));
+                const args = parsed.value instanceof ValueList ? parsed.value.values : [parsed.value];
+                if (functionName !== "json_object" || !args.some(hasJsonMemberSeparator)) {
+                    return parsed;
+                }
+            } catch {
+                // VALUE pairs and trailing SQL/JSON clauses do not form an ordinary argument list.
+            }
+        }
+        // Keep SQL/JSON-specific forms opaque until #866 models their full argument grammar.
+        return this.parseRawFunctionArguments(lexemes, index);
+    }
+
     /**
      * Captures SQL/JSON constructor arguments as RawString while preserving closing
      * comments via getClosingComments. Empty argument lists still use ValueList.
      * Tracking structured AST support: https://github.com/mk3008/rawsql-ts/issues/866
      */
-    private static parseRawFunctionArguments(lexemes: Lexeme[], index: number): { argument: RawString | ValueList; closingComments: string[] | null; newIndex: number } {
+    private static parseRawFunctionArguments(lexemes: Lexeme[], index: number): { value: RawString | ValueList; closingComments: string[] | null; newIndex: number } {
         let idx = index;
         if (idx >= lexemes.length || !(lexemes[idx].type & TokenType.OpenParen)) {
             throw ParseError.fromUnparsedLexemes(lexemes, idx, `Expected opening parenthesis.`);
@@ -330,7 +347,7 @@ export class FunctionExpressionParser {
                 const rawText = joinLexemeValues(lexemes, contentStart, idx);
                 idx++;
                 return {
-                    argument: rawText.length > 0 ? new RawString(rawText) : new ValueList([]),
+                    value: rawText.length > 0 ? new RawString(rawText) : new ValueList([]),
                     closingComments,
                     newIndex: idx
                 };
@@ -729,3 +746,11 @@ export class FunctionExpressionParser {
     }
 }
 
+// A colon followed by a sign (e.g. 'k':-1) can be tokenized as a single binary
+// operator. Such a JSON_OBJECT member must not be formatted as an ordinary expression.
+function hasJsonMemberSeparator(value: ValueComponent): boolean {
+    return value instanceof BinaryExpression && (
+        value.operator.value.startsWith(":") ||
+        hasJsonMemberSeparator(value.left) || hasJsonMemberSeparator(value.right)
+    );
+}
