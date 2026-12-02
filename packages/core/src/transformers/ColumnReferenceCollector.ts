@@ -270,6 +270,10 @@ export class ColumnReferenceCollector implements SqlComponentVisitor<void> {
             this.collectFromValueComponent(value.right);
         } else if (value instanceof UnaryExpression) {
             this.collectFromValueComponent(value.expression);
+        } else if (value instanceof ValueList) {
+            for (const item of value.values) {
+                this.collectFromValueComponent(item);
+            }
         } else if (value instanceof FunctionCall) {
             if (value.argument) {
                 this.collectFromValueComponent(value.argument);
