@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { cloneColumnReference } from '../../src/transformers/PredicateExpressionUtils';
 import { describe, expect, test } from 'vitest';
 import {
     ColumnReference, ColumnReferenceCollector, SchemaCollector, SelectableColumnCollector,
@@ -117,4 +118,12 @@ test.each(['"*"', '*'])('preserves RETURNING %s when converting DML into project
         expect(outputs.map(output => output.name)).toEqual(projection === '*' ? resolve() : ['*']);
         expect(outputs[0].value).toMatchObject({ isWildcard: false });
     }
+});
+
+test('keeps distinct aggregate arguments when cloning predicate references', () => {
+    const query = parse('select array_agg(*), array_agg("*") from t');
+    const references = new ColumnReferenceCollector().collect(query);
+    expect(references.map(reference => cloneColumnReference(reference).isWildcard)).toEqual([true, false]);
+    expect(formatter.format(query).formattedSql).toBe('select array_agg(*), array_agg("*") from "t"');
+    expect(() => parse('select array_agg(*, id) from t')).toThrow('Expected closing parenthesis after wildcard');
 });
