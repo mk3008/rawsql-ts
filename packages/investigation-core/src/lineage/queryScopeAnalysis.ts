@@ -1,3 +1,4 @@
+import { isWildcard } from '../isWildcard';
 import {
   ArrayQueryExpression,
   BinarySelectQuery,
@@ -191,7 +192,7 @@ function sourceOwnership(
 function hasCompleteOutputList(query: SelectQuery, outputCount: number): boolean {
   if (query instanceof SimpleSelectQuery) {
     const hasWildcard = query.selectClause.items.some((item) =>
-      item.value instanceof ColumnReference && item.value.column.name === '*');
+      item.value instanceof ColumnReference && isWildcard(item.value));
     return !hasWildcard && outputCount === query.selectClause.items.length;
   }
   if (query instanceof ValuesQuery) {
@@ -238,7 +239,7 @@ function classifyOuterReferences(
       continue;
     }
 
-    if (columnName === '*') {
+    if (isWildcard(reference)) {
       if (localSources.length === 0) {
         unresolved = true;
       }

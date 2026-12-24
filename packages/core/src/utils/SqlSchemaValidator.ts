@@ -4,6 +4,7 @@ import { TableColumnResolver } from '../transformers/TableColumnResolver';
 import { SelectQueryParser } from '../parsers/SelectQueryParser';
 import { SimpleSelectQuery } from '../models/SimpleSelectQuery';
 import { JoinUsingClause, TableSource } from '../models/Clause';
+import { ClauseScopedColumnReferenceCollector, ClauseScopedColumnReferenceInfo } from '../transformers/ClauseScopedColumnReferenceCollector';
 import { CTECollector } from '../transformers/CTECollector';
 import { TableSourceCollector } from '../transformers/TableSourceCollector';
 
@@ -68,20 +69,35 @@ export class SqlSchemaValidator {
         const diagnostics: SqlSchemaValidationDiagnostic[] = [];
         const unresolvedColumnNames = [...new Set(schemaAnalysis.unresolvedColumns)];
 
+        const hasStarOutput = sqlComponent instanceof SimpleSelectQuery &&
+            sqlComponent.selectClause.items.some(item => item.identifier?.name === '*');
+        const stars = sqlComponent instanceof SimpleSelectQuery && (unresolvedColumnNames.includes('*') || hasStarOutput)
+            ? collectStarUsage(sqlComponent, hasStarOutput)
+            : undefined;
+
         if (unresolvedColumnNames.length > 0) {
-            const resolution = classifyUnqualifiedColumns(sqlComponent, resolver, unresolvedColumnNames);
+            const resolution = classifyUnqualifiedColumns(sqlComponent, resolver, unresolvedColumnNames, stars);
+            if (resolution.missingStar) {
+                diagnostics.push({
+                    code: 'COLUMN_NOT_DEFINED',
+                    columnName: '*',
+                    message: 'No source defines the column "*".',
+                });
+            }
             if (resolution.ambiguous.length > 0) {
                 diagnostics.push({
                     code: 'COLUMN_REFERENCE_AMBIGUOUS',
                     columnNames: resolution.ambiguous,
-                    message: diagnosticMessage(schemaAnalysis.error, unresolvedColumnNames, resolution.ambiguous),
+                    message: resolution.ambiguous.includes('*')
+                        ? `Ambiguous column reference(s): ${resolution.ambiguous.join(', ')}`
+                        : diagnosticMessage(schemaAnalysis.error, unresolvedColumnNames, resolution.ambiguous),
                 });
             }
             if (resolution.unresolved.length > 0) {
                 diagnostics.push({
                     code: 'COLUMN_REFERENCE_UNRESOLVED',
                     columnNames: resolution.unresolved,
-                    message: diagnosticMessage(schemaAnalysis.error, unresolvedColumnNames, resolution.unresolved),
+                    message: diagnosticMessage(stars ? undefined : schemaAnalysis.error, unresolvedColumnNames, resolution.unresolved),
                 });
             }
         } else if (schemaAnalysis.error) {
@@ -91,6 +107,9 @@ export class SqlSchemaValidator {
             });
         }
 
+        // Only proven source references can contradict a table definition.
+        const unownedNames = new Set(unresolvedColumnNames);
+        if (stars?.aliasUse && !stars.unqualified) unownedNames.add('*');
         for (const tableSchema of tableSchemas) {
             const resolvedColumns = resolver(tableSchema.name);
             if (resolvedColumns.length === 0) {
@@ -103,7 +122,8 @@ export class SqlSchemaValidator {
             }
 
             for (const columnName of tableSchema.columns.filter((column) =>
-                !unresolvedColumnNames.includes(column) && !resolvedColumns.includes(column)
+                !resolvedColumns.includes(column) &&
+                (!unownedNames.has(column) || (column === '*' && stars?.qualifiedTables.has(tableSchema.name)))
             )) {
                 diagnostics.push({
                     code: 'COLUMN_NOT_DEFINED',
@@ -137,7 +157,7 @@ export class SqlSchemaValidator {
                     accumulator.push(diagnostic.message);
                     return accumulator;
                 }
-                if (diagnostic.code === 'TABLE_NOT_DEFINED') {
+                if (diagnostic.code === 'TABLE_NOT_DEFINED' || !diagnostic.tableName) {
                     accumulator.push(diagnostic.message);
                     return accumulator;
                 }
@@ -155,11 +175,43 @@ export class SqlSchemaValidator {
     }
 }
 
+// Schema summaries collapse both kinds of star to the same string. Only
+// references owned by this query can affect its join diagnostics.
+function collectStarUsage(query: SimpleSelectQuery, hasStarOutput: boolean) {
+    const clauses = new ClauseScopedColumnReferenceCollector().collect(query);
+    const references: ClauseScopedColumnReferenceInfo[] = Object.values(clauses).flat();
+    const qualifiedTables = new Set<string>();
+    let wildcard = false;
+    let unqualified = false;
+    let aliasUse = false;
+    for (const { clause, column, namespace, reference } of references) {
+        if (column !== '*') continue;
+        if (!namespace) {
+            if (reference.isWildcard) {
+                wildcard = true;
+            } else if (hasStarOutput && ['orderBy', 'groupBy', 'having', 'where', 'joinOn'].includes(clause)) {
+                // Alias visibility varies by dialect. This occurrence alone
+                // cannot establish that an input column is required.
+                aliasUse = true;
+            } else {
+                unqualified = true;
+            }
+        } else if (!reference.isWildcard) {
+            const source = query.fromClause?.getSources().find(item => item.getAliasName() === namespace);
+            if (source?.datasource instanceof TableSource) {
+                qualifiedTables.add(source.datasource.getSourceName());
+            }
+        }
+    }
+    return { wildcard, unqualified, aliasUse, qualifiedTables };
+}
+
 function classifyUnqualifiedColumns(
     sqlComponent: SqlComponent,
     resolver: TableColumnResolver,
     columnNames: string[],
-): { ambiguous: string[]; unresolved: string[] } {
+    stars: ReturnType<typeof collectStarUsage> | undefined,
+): { ambiguous: string[]; unresolved: string[]; missingStar?: boolean } {
     if (!(sqlComponent instanceof SimpleSelectQuery) || !sqlComponent.fromClause) {
         return { ambiguous: [], unresolved: columnNames };
     }
@@ -194,19 +246,22 @@ function classifyUnqualifiedColumns(
 
     const ambiguous: string[] = [];
     const unresolved: string[] = [];
+    let missingStar = false;
     for (const columnName of columnNames) {
-        if (columnName === '*' || columnName.endsWith('.*')) {
-            unresolved.push(columnName);
-            continue;
+        if (columnName === '*') {
+            if (stars?.wildcard || !stars?.unqualified) unresolved.push(columnName);
+            if (!stars?.unqualified) continue;
         }
         const candidateCount = sourceColumns.filter((columns) => columns.includes(columnName)).length;
         if (candidateCount > 1) {
             ambiguous.push(columnName);
+        } else if (candidateCount === 0 && columnName === '*') {
+            missingStar = true;
         } else if (candidateCount === 0) {
             unresolved.push(columnName);
         }
     }
-    return { ambiguous, unresolved };
+    return { ambiguous, unresolved, missingStar };
 }
 
 function diagnosticMessage(

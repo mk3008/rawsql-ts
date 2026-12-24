@@ -444,7 +444,7 @@ const stripAliasFromPredicate = (
     const sourceNames = uniqueMatchNames(sourceMatchNames);
     return rewriteValueComponentWithColumnResolver(expression, reference =>
         sourceNames.includes(reference.getNamespace())
-            ? new ColumnReference(null, reference.column.name)
+            ? new ColumnReference(null, reference.column)
             : reference
     );
 };
@@ -641,7 +641,7 @@ const makeReachabilityProbeSuggestedSql = (
 
     const sourceLocalPredicate = rewriteValueComponentWithColumnResolver(
         ValueParser.parse(predicate),
-        reference => new ColumnReference(null, reference.column.name)
+        reference => new ColumnReference(null, reference.column)
     );
     return sourceLocalPredicate
         ? `select * from ${sourceName} where ${formatSqlComponent(sourceLocalPredicate, options)}`

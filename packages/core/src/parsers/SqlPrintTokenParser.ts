@@ -505,13 +505,13 @@ export class SqlPrintTokenParser implements SqlComponentVisitor<SqlPrintToken> {
     }
 
 
-    private visitQualifiedName(arg: QualifiedName, allowWildcard = true): SqlPrintToken {
+    private visitQualifiedName(arg: QualifiedName, allowWildcard = false): SqlPrintToken {
         const token = new SqlPrintToken(SqlPrintTokenType.container, '', SqlPrintTokenContainerType.QualifiedName);
         const hasOwnComments = this.hasPositionedComments(arg) || this.hasLegacyComments(arg);
 
         if (arg.namespaces) {
             for (let i = 0; i < arg.namespaces.length; i++) {
-                token.innerTokens.push(this.visitIdentifierString(arg.namespaces[i], allowWildcard));
+                token.innerTokens.push(this.visitIdentifierString(arg.namespaces[i]));
                 token.innerTokens.push(SqlPrintTokenParser.DOT_TOKEN);
             }
         }
@@ -1162,7 +1162,7 @@ export class SqlPrintTokenParser implements SqlComponentVisitor<SqlPrintToken> {
             arg.qualifiedName.name.comments = null;
         }
 
-        token.innerTokens.push(arg.qualifiedName.accept(this));
+        token.innerTokens.push(this.visitQualifiedName(arg.qualifiedName, arg.isWildcard));
 
         if (hasOwnComments) {
             arg.qualifiedName.name.positionedComments = originalNamePositionedComments;
@@ -1478,7 +1478,7 @@ export class SqlPrintTokenParser implements SqlComponentVisitor<SqlPrintToken> {
         );
     }
 
-    private visitIdentifierString(arg: IdentifierString, allowWildcard = true): SqlPrintToken {
+    private visitIdentifierString(arg: IdentifierString, allowWildcard = false): SqlPrintToken {
         // Create an identifier token and decorate it using the identifierDecorator
         const text = allowWildcard && arg.name === "*" ? arg.name : this.identifierDecorator.decorate(arg.name)
 
@@ -4372,9 +4372,6 @@ export class SqlPrintTokenParser implements SqlComponentVisitor<SqlPrintToken> {
 
     private renderIdentifierText(component: IdentifierString | RawString): string {
         if (component instanceof IdentifierString) {
-            if (component.name === '*') {
-                return component.name;
-            }
             return this.identifierDecorator.decorate(component.name);
         }
         return component.value;

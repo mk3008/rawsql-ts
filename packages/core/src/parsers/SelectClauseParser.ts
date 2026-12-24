@@ -128,7 +128,7 @@ export class SelectItemParser {
                 value: selectItem,
                 newIndex: idx,
             };
-        } else if (value instanceof ColumnReference && value.column.name !== "*") {
+        } else if (value instanceof ColumnReference && !value.isWildcard) {
             // nameless select item
             const selectItem = new SelectItem(value, value.column.name);
             

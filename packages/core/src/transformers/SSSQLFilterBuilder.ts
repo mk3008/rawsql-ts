@@ -458,7 +458,7 @@ const buildOptionalScalarBranch = (
 ): ValueComponent => {
     const guard = new BinaryExpression(new ParameterExpression(parameterName), "is", new LiteralValue(null));
     const predicate = new BinaryExpression(
-        new ColumnReference(column.getNamespace() || null, column.column.name),
+        new ColumnReference(column.getNamespace() || null, column.column),
         operator,
         new ParameterExpression(parameterName)
     );
@@ -1751,7 +1751,7 @@ export class SSSQLFilterBuilder {
         if (!upstreamQuery) {
             return {
                 query: sourceQuery,
-                column: new ColumnReference(anchor.namespace, anchor.column),
+                column: ColumnReference.fromName(anchor.namespace, anchor.column),
                 parameterName
             };
         }

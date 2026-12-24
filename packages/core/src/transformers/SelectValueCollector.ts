@@ -124,15 +124,13 @@ export class SelectValueCollector implements SqlComponentVisitor<void> {
             query.selectClause.accept(this);
         }
 
-        // no wildcard 
-        const wildcards = this.selectValues.filter(item => item.name === '*');
-        if (wildcards.length === 0) {
+        if (!this.selectValues.some(item => item.value instanceof ColumnReference && item.value.isWildcard)) {
             return;
         }
 
         const expandedValues: { name: string, value: ValueComponent }[] = [];
         for (const item of this.selectValues) {
-            if (item.name !== '*' || !(item.value instanceof ColumnReference)) {
+            if (!(item.value instanceof ColumnReference) || !item.value.isWildcard) {
                 expandedValues.push(item);
                 continue;
             }
@@ -212,22 +210,22 @@ export class SelectValueCollector implements SqlComponentVisitor<void> {
             : null;
 
         if (commonTable) {
-            // Exclude this CTE from consideration to prevent self-reference
+            // Exclude this CTE from consideration to prevent self-reference.
             const innerCommonTables = this.commonTables.filter(item => item.aliasExpression.table.name !== commonTable.aliasExpression.table.name);
-
-            const innerSelected = this.collectValuesFromCteQuery(commonTable.query, innerCommonTables);
-            return innerSelected.map(item => ({
-                name: item.name,
-                value: new ColumnReference(sourceName ? [sourceName] : null, item.name)
-            }));
+            return this.collectValuesFromCteQuery(commonTable.query, innerCommonTables)
+                .map(item => this.qualifyOutput(sourceName, item));
         }
 
         const innerCollector = new SelectValueCollector(this.tableColumnResolver, this.commonTables, true);
-        const innerSelected = innerCollector.collect(source);
-        return innerSelected.map(item => ({
-            name: item.name,
-            value: new ColumnReference(sourceName ? [sourceName] : null, item.name)
-        }));
+        return innerCollector.collect(source).map(item => this.qualifyOutput(sourceName, item));
+    }
+
+    private qualifyOutput(sourceName: string | null, item: { name: string, value: ValueComponent }) {
+        // An unresolved RETURNING * can still be a wildcard at this boundary.
+        const value = item.value instanceof ColumnReference && item.value.isWildcard
+            ? new ColumnReference(sourceName, "*")
+            : ColumnReference.fromName(sourceName, item.name);
+        return { name: item.name, value };
     }
 
     private visitSelectClause(clause: SelectClause): void {
@@ -243,7 +241,7 @@ export class SelectValueCollector implements SqlComponentVisitor<void> {
         else if (item.value instanceof ColumnReference) {            // Handle column reference
             // columnName can be '*'
             const columnName = item.value.column.name;
-            if (columnName === '*') {
+            if (item.value.isWildcard) {
                 // Force add without checking duplicates
                 this.selectValues.push({ name: columnName, value: item.value });
             }
@@ -263,14 +261,14 @@ export class SelectValueCollector implements SqlComponentVisitor<void> {
         if (source.aliasExpression && source.aliasExpression.columns) {
             const sourceName = source.getAliasName();
             source.aliasExpression.columns.forEach(column => {
-                this.addSelectValueFromSelectItem(column.name, new ColumnReference(sourceName ? [sourceName] : null, column.name));
+                this.addSelectValueFromSelectItem(column.name, ColumnReference.fromName(sourceName ? [sourceName] : null, column.name));
             });
             return;
         } else if (source.datasource instanceof TableSource) {
             if (this.tableColumnResolver) {
                 const sourceName = source.datasource.getSourceName();
                 this.tableColumnResolver(sourceName).forEach(column => {
-                    this.addSelectValueFromSelectItem(column, new ColumnReference([sourceName], column));
+                    this.addSelectValueFromSelectItem(column, ColumnReference.fromName([sourceName], column));
                 });
             }
             return;
@@ -279,7 +277,7 @@ export class SelectValueCollector implements SqlComponentVisitor<void> {
             const innerCollector = new SelectValueCollector(this.tableColumnResolver, this.commonTables, true);
             const innerSelected = innerCollector.collect(source.datasource.query);
             innerSelected.forEach(item => {
-                this.addSelectValueFromSelectItem(item.name, new ColumnReference(sourceName ? [sourceName] : null, item.name));
+                this.addSelectValueFromSelectItem(item.name, this.qualifyOutput(sourceName, item).value);
             });
             return;
         } else if (source.datasource instanceof ParenSource) {
@@ -295,7 +293,7 @@ export class SelectValueCollector implements SqlComponentVisitor<void> {
 
     private addSelectValueAsUnique(name: string, value: ValueComponent): void {
         // Check if a select value with the same name already exists before adding
-        if (!this.selectValues.some(item => item.name === name)) {
+        if (!this.selectValues.some(item => item.name === name && !(item.value instanceof ColumnReference && item.value.isWildcard))) {
             this.selectValues.push({ name, value });
         }
     }

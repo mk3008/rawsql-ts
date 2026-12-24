@@ -63,3 +63,13 @@ describe('analyzeColumnLineage', () => {
       .toEqual(['o.a = :a', 'o.b = :b', 'o.c = :c']);
   });
 });
+
+it('traces a named star inside COUNT and JSON expressions but excludes the count wildcard', () => {
+  const sources = (expression: string) => analyzeColumnLineage({
+    sql: `select ${expression} as v from t`,
+    targetColumn: 'v',
+  }).columnLineage.sourceLeaves.map(leaf => leaf.columnName);
+  expect(sources('count("*")')).toEqual(['*']);
+  expect(sources('count(*)')).toEqual([]);
+  expect(sources('json_array(t."*", t.b)')).toEqual(['*', 'b']);
+});

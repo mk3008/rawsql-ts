@@ -356,7 +356,7 @@ export class InsertResultSelectConverter {
     private static isWildcardReturningItem(item: SelectItem): boolean {
         return (
             item.value instanceof ColumnReference &&
-            item.value.column.name === '*'
+            item.value.isWildcard
         );
     }
 
@@ -440,7 +440,7 @@ export class InsertResultSelectConverter {
         // Choose either the inserted column reference or the configured default/null expression.
         let expression: ValueComponent;
         if (metadata.provided) {
-            expression = new ColumnReference(cteName, metadata.name);
+            expression = ColumnReference.fromName(cteName, metadata.name);
         } else if (metadata.defaultValue) {
             expression = metadata.defaultValue;
         } else {

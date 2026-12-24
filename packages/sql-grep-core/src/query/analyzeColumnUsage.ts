@@ -451,7 +451,7 @@ function collectColumnReferenceMatch(
 
   const namespace = value.namespaces?.map((entry) => entry.name).join('.').toLowerCase();
   const columnName = value.column.name;
-  const wildcard = columnName === '*';
+  const wildcard = value.isWildcard ?? columnName === '*';
 
   if (wildcard) {
     hints.add('wildcard');

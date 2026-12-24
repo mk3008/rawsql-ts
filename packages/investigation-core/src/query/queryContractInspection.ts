@@ -1,7 +1,9 @@
+import { isWildcard } from '../isWildcard';
 import {
   ColumnReference,
   CTECollector,
   ParameterCollector,
+  SelectClause,
   SelectOutputCollector,
   SelectQueryParser,
   SimpleSelectQuery,
@@ -147,22 +149,41 @@ function collectOutputColumns(
   }
 
   const resolver = schemaFacts ? createTableColumnResolver(schemaFacts) : null;
-  const collected = new SelectOutputCollector(resolver).collect(query);
   const hasWildcard = query.selectClause.items.some((item) =>
-    item.value instanceof ColumnReference && item.value.column.name === '*'
+    item.value instanceof ColumnReference && isWildcard(item.value)
   );
   if (hasWildcard) {
-    if (collected.length === 0) {
-      diagnostics.push({
-        code: 'WILDCARD_OUTPUT_UNRESOLVED',
-        message: 'Wildcard output columns require resolvable DDL or query-defined source columns.',
-        severity: 'warning',
+    // Stop at the first unknown width. Later columns have no proven output index.
+    const outputs: QueryContractOutputColumnV1[] = [];
+    const collector = new SelectOutputCollector(resolver, null, { requireComplete: true });
+    for (const item of query.selectClause.items) {
+      // An unnamed scalar has a known width even without a portable name.
+      if (!item.identifier && !(item.value instanceof ColumnReference)) {
+        outputs.push({ outputIndex: outputs.length });
+        continue;
+      }
+      const projection = new SimpleSelectQuery({
+        selectClause: new SelectClause([item]),
+        fromClause: query.fromClause,
+        withClause: query.withClause,
       });
-      return [];
+      const columns = collector.collect(projection);
+      if (columns.length === 0) {
+        diagnostics.push({
+          code: 'WILDCARD_OUTPUT_UNRESOLVED',
+          message: 'Wildcard output columns require complete DDL or named source projections.',
+          severity: 'warning',
+        });
+        break;
+      }
+      for (const column of columns) {
+        outputs.push(outputContract(query, { ...column, outputIndex: outputs.length }, schemaFacts));
+      }
     }
-    return collected.map((output) => outputContract(query, output, schemaFacts));
+    return outputs;
   }
 
+  const collected = new SelectOutputCollector(resolver).collect(query);
   if (collected.length === query.selectClause.items.length) {
     return collected.map((output) => outputContract(query, output, schemaFacts));
   }

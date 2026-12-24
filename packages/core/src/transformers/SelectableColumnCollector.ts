@@ -215,7 +215,8 @@ export class SelectableColumnCollector implements SqlComponentVisitor<void> {
      * Uses efficient Set-based duplicate detection for better performance.
      */
     private addSelectValueAsUnique(name: string, value: ValueComponent): void {
-        const key = this.generateUniqueKey(name, value);
+        const wildcard = value instanceof ColumnReference && value.isWildcard;
+        const key = (wildcard ? "wildcard:" : "column:") + this.generateUniqueKey(name, value);
         
         if (!this.uniqueKeys.has(key)) {
             this.uniqueKeys.add(key);
@@ -391,7 +392,7 @@ export class SelectableColumnCollector implements SqlComponentVisitor<void> {
                 // For non-aliased column references, preserve namespace information
                 // This ensures u.id and p.id are treated as separate columns in FullName mode
                 const columnName = item.value.column.name;
-                if (columnName !== "*") {
+                if (!item.value.isWildcard) {
                     this.addSelectValueAsUnique(columnName, item.value);
                 } else if (this.includeWildCard) {
                     this.addSelectValueAsUnique(columnName, item.value);
@@ -504,7 +505,7 @@ export class SelectableColumnCollector implements SqlComponentVisitor<void> {
 
     // Value component handlers
     private visitColumnReference(columnRef: ColumnReference): void {
-        if (columnRef.column.name !== "*") {
+        if (!columnRef.isWildcard) {
             this.addSelectValueAsUnique(columnRef.column.name, columnRef);
         } else if (!this.includeWildCard) {
             return;
@@ -699,7 +700,7 @@ export class SelectableColumnCollector implements SqlComponentVisitor<void> {
             const columns = this.tableColumnResolver(tableName);
             for (const columnName of columns) {
                 // Create a column reference for each available column
-                const columnRef = new ColumnReference(
+                const columnRef = ColumnReference.fromName(
                     tableSource.table.name,
                     columnName
                 );
@@ -752,7 +753,7 @@ export class SelectableColumnCollector implements SqlComponentVisitor<void> {
             // Add all columns from the CTE, excluding wildcards
             for (const item of cteColumns) {
                 // Skip wildcard columns as they are not valid selectable column names
-                if (item.name !== '*') {
+                if (!(item.value instanceof ColumnReference && item.value.isWildcard)) {
                     this.addSelectValueAsUnique(item.name, item.value);
                 }
             }

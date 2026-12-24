@@ -1,3 +1,4 @@
+import { isWildcard } from '../isWildcard';
 import {
   BinarySelectQuery,
   CaseExpression,
@@ -446,11 +447,11 @@ function functionName(call: FunctionCall): string { return String((call.qualifie
 function looksAggregate(call: FunctionCall): boolean { return Boolean(call.over || call.withinGroup || call.filterCondition); }
 function isDistinctArgument(value: unknown): boolean { return Boolean(value && typeof value === 'object' && 'operator' in value && String(((value as { operator?: { value?: unknown } }).operator?.value ?? '')).toLowerCase() === 'distinct'); }
 function unwrapDistinct(value: unknown): unknown { return isDistinctArgument(value) ? (value as { expression?: unknown }).expression : value; }
-function inputKind(value: unknown): AggregateOperationFactV1['inputKind'] { const unwrapped = unwrapDistinct(value); if (unwrapped instanceof ColumnReference) return unwrapped.column.name === '*' ? 'star' : 'column'; if (containsInlineQuery(unwrapped)) return 'scalar_subquery'; if (unwrapped instanceof CaseExpression) return 'case_expression'; return unwrapped ? 'composite_expression' : 'unknown'; }
+function inputKind(value: unknown): AggregateOperationFactV1['inputKind'] { const unwrapped = unwrapDistinct(value); if (unwrapped instanceof ColumnReference) return isWildcard(unwrapped) ? 'star' : 'column'; if (containsInlineQuery(unwrapped)) return 'scalar_subquery'; if (unwrapped instanceof CaseExpression) return 'case_expression'; return unwrapped ? 'composite_expression' : 'unknown'; }
 function selectItemReferenceIds(outputIndex: number, input: Parameters<typeof buildProbePrerequisiteFactsV1>[0], references: ProbePrerequisiteReferenceV1[]): string[] { const owner = input.lineage.nodes.find((node) => node.id === input.target.nodeId); return matchReferences(references, owner?.columns.find((column) => column.outputIndex === outputIndex)?.upstream ?? []); }
 function resolveAggregateArgumentReferences(value: unknown, outputUpstream: LineageColumnRef[], lineage: LineageModel, ownerNodeId: string, references: ProbePrerequisiteReferenceV1[]): { ambiguous: boolean; referenceIds: string[] } {
   const argument = unwrapDistinct(value);
-  const astRefs = collectColumnReferences(argument, { skipInlineQueries: true }).filter((ref) => ref.column.name !== '*');
+  const astRefs = collectColumnReferences(argument, { skipInlineQueries: true }).filter((ref) => !isWildcard(ref));
   if (astRefs.length === 0) return { ambiguous: false, referenceIds: [] };
   const resolved: LineageColumnRef[] = [];
   let ambiguous = false;

@@ -14,6 +14,10 @@ export class IdentifierDecorator {
     }
 
     decorate(text: string): string {
+        // Even with optional escaping disabled, a bare star would change the projection.
+        if (text === '*' && !this.start && !this.end) {
+            return '"*"';
+        }
         if (this.target === 'minimal' && this.canRenderBare(text)) {
             return text;
         }

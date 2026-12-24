@@ -467,7 +467,7 @@ export class JoinAggregationDecomposer {
     private getColumnKey(column: ColumnReference): string {
         const namespace = column.namespaces?.map(ns => ns.name).join('.') || '';
         const columnName = column.column.name;
-        return namespace ? `${namespace}.${columnName}` : columnName;
+        return JSON.stringify([namespace, columnName, column.isWildcard]);
     }
 
     /**
@@ -528,7 +528,7 @@ export class JoinAggregationDecomposer {
             const transformedArg = expression.argument ? 
                 (expression.argument instanceof ColumnReference ?
                     // Convert table.column to just column for CTE reference
-                    new ColumnReference(null, expression.argument.column.name) :
+                    new ColumnReference(null, expression.argument.column) :
                     expression.argument
                 ) : null;
 
@@ -541,7 +541,7 @@ export class JoinAggregationDecomposer {
             );
         } else if (expression instanceof ColumnReference) {
             // Convert table.column to just column for CTE reference
-            return new ColumnReference(null, expression.column.name);
+            return new ColumnReference(null, expression.column);
         }
 
         return expression;
