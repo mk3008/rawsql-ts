@@ -303,3 +303,30 @@ describe('SelectOutputCollector', () => {
         ]);
     });
 });
+
+describe('complete named projection collection', () => {
+    const resolver = (table: string) => table === 't' ? ['id', '*'] : [];
+    const complete = new SelectOutputCollector(resolver, null, { requireComplete: true });
+
+    test.each([
+        'select x.* from (select 1, t."*" from t) x',
+        'with x as (select t."*", count(*) from t) select x.* from x',
+        'select * from t join u on t.id=u.id',
+        'select * from u join t on t.id=u.id',
+        'with x as (delete from t returning 1, id) select * from x',
+        'with x as (delete from t returning *, id) select * from x'
+    ])('rejects partial output only when requested for %s', sql => {
+        const query = SelectQueryParser.parse(sql);
+        expect(new SelectOutputCollector(resolver).collect(query).length).toBeGreaterThan(0);
+        expect(complete.collect(query)).toEqual([]);
+    });
+
+    test.each([
+        'with x as (select 1 as id, t."*" from t) select x.* from x',
+        'select x.* from (select t.* from t) x',
+        'with x as (delete from t returning id, "*") select * from x',
+        'select t.* from t join u on t.id=u.id'
+    ])('retains complete projections for %s', sql => {
+        expect(complete.collect(SelectQueryParser.parse(sql)).map(item => item.name)).toEqual(['id', '*']);
+    });
+});

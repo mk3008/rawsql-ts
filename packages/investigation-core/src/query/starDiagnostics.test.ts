@@ -74,3 +74,69 @@ describe('inspectQueryContract with mixed star projections', () => {
     });
   });
 });
+
+describe('star aliases and output positions', () => {
+  const schema = [{ sql: 'create table t (id int, "*" text);' }];
+
+  it('allows an output alias in ORDER BY while still rejecting invalid SELECT references', () => {
+    for (const alias of ['"*"', 'x']) {
+      const sql = `select *, t.id as ${alias}${join} order by ${alias}`;
+      expect(validateSql({ sql, ddl })).toMatchObject({
+        valid: true, diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED' }],
+      });
+    }
+    const sql = 'select *, t.id as "*", "*"' + join + ' order by "*"';
+    expect(validateSql({ sql, ddl })).toMatchObject({ valid: false, diagnostics: expect.arrayContaining([
+      expect.objectContaining({ code: 'COLUMN_NOT_DEFINED', columnName: '*' }),
+    ]) });
+    const both = [...schema, { sql: 'create table u (id int, "*" text);' }];
+    expect(validateSql({ sql, ddl: both })).toMatchObject({ valid: false, diagnostics: expect.arrayContaining([
+      expect.objectContaining({ code: 'COLUMN_REFERENCE_AMBIGUOUS', columnNames: ['*'] }),
+    ]) });
+  });
+
+  it.each(['json_array(t."*")', 'count(*)', '1'])('preserves a slot for %s with and without a name', expression => {
+    for (const alias of ['', ' as v']) {
+      const sql = `select ${expression}${alias}, t."*", t.* from t`;
+      const first = alias ? { outputIndex: 0, name: 'v' } : { outputIndex: 0 };
+      const partial = inspectQueryContract({ sql });
+      expect(partial.diagnostics).toMatchObject([warning]);
+      expect(partial.outputColumns).toMatchObject([first, { outputIndex: 1, name: '*' }]);
+      if (!alias) expect(partial.outputColumns[0]).not.toHaveProperty('name');
+      expect(inspectQueryContract({ sql, ddl: schema })).toMatchObject({
+        diagnostics: [], outputColumns: [first, { name: '*', outputIndex: 1 },
+          { name: 'id', outputIndex: 2 }, { name: '*', outputIndex: 3 }],
+      });
+      const reversed = `select t.*, ${expression}${alias}, t."*" from t`;
+      expect(inspectQueryContract({ sql: reversed })).toMatchObject({ diagnostics: [warning], outputColumns: [] });
+      expect(inspectQueryContract({ sql: reversed, ddl: schema }).outputColumns.map(c => [c.outputIndex, c.name]))
+        .toEqual([[0, 'id'], [1, '*'], [2, alias ? 'v' : undefined], [3, '*']]);
+    }
+  });
+
+  it.each(['derived', 'cte'])('rejects partial %s expansion but accepts a complete named projection', kind => {
+    for (const ddl of [undefined, schema]) {
+      for (const expression of ['1', 'count(*)', 'json_array(t."*")']) {
+        for (const alias of ['', ' as v']) {
+          for (const reversed of [true, false]) {
+            const fields = [expression + alias, 't."*"'];
+            if (reversed) fields.reverse();
+            const inner = 'select ' + fields.join(', ') + ' from t';
+            const sql = kind === 'cte'
+              ? `with x as (${inner}) select x.*, x."*" from x`
+              : `select x.*, x."*" from (${inner}) x`;
+            const result = inspectQueryContract({ sql, ddl });
+            if (alias) {
+              expect(result.diagnostics).toEqual([]);
+              expect(result.outputColumns.map(c => [c.outputIndex, c.name])).toEqual([
+                [0, reversed ? '*' : 'v'], [1, reversed ? 'v' : '*'], [2, '*'],
+              ]);
+            } else {
+              expect(result).toMatchObject({ diagnostics: [warning], outputColumns: [] });
+            }
+          }
+        }
+      }
+    }
+  });
+});

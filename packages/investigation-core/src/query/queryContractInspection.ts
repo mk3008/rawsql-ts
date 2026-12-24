@@ -155,23 +155,23 @@ function collectOutputColumns(
   if (hasWildcard) {
     // Stop at the first unknown width. Later columns have no proven output index.
     const outputs: QueryContractOutputColumnV1[] = [];
-    let missingSource = false;
-    const collector = new SelectOutputCollector(table => {
-      const columns = resolver?.(table) ?? [];
-      if (columns.length === 0) missingSource = true;
-      return columns;
-    });
+    const collector = new SelectOutputCollector(resolver, null, { requireComplete: true });
     for (const item of query.selectClause.items) {
+      // An unnamed scalar has a known width even without a portable name.
+      if (!item.identifier && !(item.value instanceof ColumnReference)) {
+        outputs.push({ outputIndex: outputs.length });
+        continue;
+      }
       const projection = new SimpleSelectQuery({
         selectClause: new SelectClause([item]),
         fromClause: query.fromClause,
         withClause: query.withClause,
       });
       const columns = collector.collect(projection);
-      if (item.value instanceof ColumnReference && isWildcard(item.value) && (missingSource || columns.length === 0)) {
+      if (columns.length === 0) {
         diagnostics.push({
           code: 'WILDCARD_OUTPUT_UNRESOLVED',
-          message: 'Wildcard output columns require resolvable DDL or query-defined source columns.',
+          message: 'Wildcard output columns require complete DDL or named source projections.',
           severity: 'warning',
         });
         break;

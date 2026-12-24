@@ -25,6 +25,8 @@ type RawSelectOutputColumn = Omit<SelectOutputColumn, "outputIndex">;
  *
  * This collector is intended for callers that need stable SELECT-list positions.
  * It keeps output order and assigns outputIndex after supported wildcard expansion.
+ * By default, unnamed items are omitted. Set requireComplete to return no
+ * columns if any item or expanded source cannot supply its full named output.
  */
 export class SelectOutputCollector {
     private commonTableCollector = new CTECollector();
@@ -32,7 +34,8 @@ export class SelectOutputCollector {
 
     constructor(
         private tableColumnResolver: TableColumnResolver | null = null,
-        initialCommonTables: CommonTable[] | null = null
+        initialCommonTables: CommonTable[] | null = null,
+        private readonly options: { requireComplete?: boolean } = {}
     ) {
         this.commonTables = initialCommonTables ?? [];
     }
@@ -70,7 +73,9 @@ export class SelectOutputCollector {
         try {
             const outputs: RawSelectOutputColumn[] = [];
             for (const item of query.selectClause.items) {
-                outputs.push(...this.collectSelectItem(item, query.fromClause));
+                const columns = this.collectSelectItem(item, query.fromClause);
+                if (this.options.requireComplete && columns.length === 0) return [];
+                outputs.push(...columns);
             }
             return outputs;
         } finally {
@@ -117,8 +122,11 @@ export class SelectOutputCollector {
         const outputs = this.collectSourceExpression(clause.getSourceAliasName(), clause.source);
 
         if (clause.joins && joinCascade) {
+            if (this.options.requireComplete && outputs.length === 0) return [];
             for (const join of clause.joins) {
-                outputs.push(...this.collectJoinClause(join));
+                const columns = this.collectJoinClause(join);
+                if (this.options.requireComplete && columns.length === 0) return [];
+                outputs.push(...columns);
             }
         }
 
@@ -193,7 +201,7 @@ export class SelectOutputCollector {
     }
 
     private collectNestedSelectQuery(query: SelectQuery): RawSelectOutputColumn[] {
-        const collector = new SelectOutputCollector(this.tableColumnResolver, this.commonTables);
+        const collector = new SelectOutputCollector(this.tableColumnResolver, this.commonTables, this.options);
         return collector.collect(query).map(({ name, value, sourceAlias, sourceName, sourceColumnName }) => ({
             name,
             value,
@@ -205,7 +213,7 @@ export class SelectOutputCollector {
 
     private collectCteQuery(query: CTEQuery, commonTables: CommonTable[]): RawSelectOutputColumn[] {
         if (this.isSelectQuery(query)) {
-            const collector = new SelectOutputCollector(this.tableColumnResolver, commonTables);
+            const collector = new SelectOutputCollector(this.tableColumnResolver, commonTables, this.options);
             return collector.collect(query).map(({ name, value, sourceAlias, sourceName, sourceColumnName }) => ({
                 name,
                 value,
@@ -234,6 +242,9 @@ export class SelectOutputCollector {
         const outputs: RawSelectOutputColumn[] = [];
         for (const item of clause.items) {
             const name = item.identifier?.name ?? this.extractSelectItemName(item);
+            if (this.options.requireComplete && (!name || (item.value instanceof ColumnReference && item.value.isWildcard))) {
+                return [];
+            }
             if (name) {
                 outputs.push(this.createExplicitOutput(name, item.value));
             }

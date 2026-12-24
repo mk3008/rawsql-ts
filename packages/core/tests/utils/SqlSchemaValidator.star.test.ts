@@ -88,3 +88,50 @@ test('does not promote unrelated unresolved names or unknown tables to missing s
         valid: false, diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED' }, { code: 'TABLE_NOT_DEFINED', tableName: 'u' }]
     });
 });
+
+describe('star output aliases', () => {
+    test('does not treat a sort key as a missing physical column', () => {
+        const db = new DatabaseSync(':memory:');
+        try {
+            db.exec('create table t(id int); create table u(id int); insert into t values(2),(1); insert into u values(2),(1)');
+            for (const alias of ['"*"', 'x']) {
+                const sql = `select *, t.id as ${alias}${join} order by ${alias}`;
+                const statement = db.prepare(sql);
+                const outputName = alias === 'x' ? 'x' : '*';
+                expect(statement.columns().map(column => column.name)).toEqual(['id', 'id', outputName]);
+                expect(statement.all()).toEqual([{ id: 1, [outputName]: 1 }, { id: 2, [outputName]: 2 }]);
+                for (const input of [sql, SelectQueryParser.parse(sql)]) {
+                    expect(SqlSchemaValidator.analyze(input, () => ['id'])).toMatchObject({
+                        valid: true, diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED' }]
+                    });
+                }
+            }
+        } finally {
+            db.close();
+        }
+    });
+
+    test.each(['order by "*"', 'group by "*"', 'where "*" > 0', 'group by t.id having "*" > 0'])(
+        'keeps a possible alias separate from input columns in %s', clause => {
+            const sql = `select t.id as "*" from t ${clause}`;
+            expect(() => SqlSchemaValidator.validate(sql, () => ['id'])).not.toThrow();
+        }
+    );
+
+    test('still diagnoses SELECT references independently of the order key', () => {
+        const sql = 'select *, t.id as "*", "*"' + join + ' order by "*"';
+        for (const [columns, code] of [
+            [['id'], 'COLUMN_NOT_DEFINED'],
+            [['id', '*'], 'COLUMN_REFERENCE_AMBIGUOUS']
+        ] as const) {
+            expect(SqlSchemaValidator.analyze(sql, () => [...columns])).toMatchObject({
+                valid: false, diagnostics: expect.arrayContaining([expect.objectContaining({ code })])
+            });
+        }
+        expect(SqlSchemaValidator.analyze('select *, t."*"' + join + ' order by "*"', () => ['id']))
+            .toMatchObject({ valid: false, diagnostics: expect.arrayContaining([
+                expect.objectContaining({ code: 'COLUMN_NOT_DEFINED', tableName: 't' })
+            ]) });
+        expect(SqlSchemaValidator.analyze('select *, t.id as x' + join + ' order by "*"', () => ['id']).valid).toBe(false);
+    });
+});

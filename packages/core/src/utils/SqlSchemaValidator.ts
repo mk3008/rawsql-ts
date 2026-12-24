@@ -69,8 +69,10 @@ export class SqlSchemaValidator {
         const diagnostics: SqlSchemaValidationDiagnostic[] = [];
         const unresolvedColumnNames = [...new Set(schemaAnalysis.unresolvedColumns)];
 
-        const stars = unresolvedColumnNames.includes('*') && sqlComponent instanceof SimpleSelectQuery
-            ? collectStarUsage(sqlComponent)
+        const hasStarOutput = sqlComponent instanceof SimpleSelectQuery &&
+            sqlComponent.selectClause.items.some(item => item.identifier?.name === '*');
+        const stars = sqlComponent instanceof SimpleSelectQuery && (unresolvedColumnNames.includes('*') || hasStarOutput)
+            ? collectStarUsage(sqlComponent, hasStarOutput)
             : undefined;
 
         if (unresolvedColumnNames.length > 0) {
@@ -105,6 +107,9 @@ export class SqlSchemaValidator {
             });
         }
 
+        // Only proven source references can contradict a table definition.
+        const unownedNames = new Set(unresolvedColumnNames);
+        if (stars?.aliasUse && !stars.unqualified) unownedNames.add('*');
         for (const tableSchema of tableSchemas) {
             const resolvedColumns = resolver(tableSchema.name);
             if (resolvedColumns.length === 0) {
@@ -118,7 +123,7 @@ export class SqlSchemaValidator {
 
             for (const columnName of tableSchema.columns.filter((column) =>
                 !resolvedColumns.includes(column) &&
-                (!unresolvedColumnNames.includes(column) || (column === '*' && stars?.qualifiedTables.has(tableSchema.name)))
+                (!unownedNames.has(column) || (column === '*' && stars?.qualifiedTables.has(tableSchema.name)))
             )) {
                 diagnostics.push({
                     code: 'COLUMN_NOT_DEFINED',
@@ -172,17 +177,25 @@ export class SqlSchemaValidator {
 
 // Schema summaries collapse both kinds of star to the same string. Only
 // references owned by this query can affect its join diagnostics.
-function collectStarUsage(query: SimpleSelectQuery) {
+function collectStarUsage(query: SimpleSelectQuery, hasStarOutput: boolean) {
     const clauses = new ClauseScopedColumnReferenceCollector().collect(query);
     const references: ClauseScopedColumnReferenceInfo[] = Object.values(clauses).flat();
     const qualifiedTables = new Set<string>();
     let wildcard = false;
     let unqualified = false;
-    for (const { column, namespace, reference } of references) {
+    let aliasUse = false;
+    for (const { clause, column, namespace, reference } of references) {
         if (column !== '*') continue;
         if (!namespace) {
-            if (reference.isWildcard) wildcard = true;
-            else unqualified = true;
+            if (reference.isWildcard) {
+                wildcard = true;
+            } else if (hasStarOutput && ['orderBy', 'groupBy', 'having', 'where', 'joinOn'].includes(clause)) {
+                // Alias visibility varies by dialect. This occurrence alone
+                // cannot establish that an input column is required.
+                aliasUse = true;
+            } else {
+                unqualified = true;
+            }
         } else if (!reference.isWildcard) {
             const source = query.fromClause?.getSources().find(item => item.getAliasName() === namespace);
             if (source?.datasource instanceof TableSource) {
@@ -190,7 +203,7 @@ function collectStarUsage(query: SimpleSelectQuery) {
             }
         }
     }
-    return { wildcard, unqualified, qualifiedTables };
+    return { wildcard, unqualified, aliasUse, qualifiedTables };
 }
 
 function classifyUnqualifiedColumns(
