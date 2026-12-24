@@ -203,7 +203,7 @@ export class SchemaCollector implements SqlComponentVisitor<void> {
             });
     }
 
-    private handleSourceExpression(source: SourceExpression, queryColumns: { table: string, column: string }[], includeUnnamed: boolean): void {
+    private handleSourceExpression(source: SourceExpression, queryColumns: QueryColumn[], includeUnnamed: boolean): void {
         if (source.datasource instanceof TableSource) {
             const tableName = source.datasource.getSourceName();
             const cte = this.commonTables.filter((table) => table.getSourceAliasName() === tableName);
@@ -239,7 +239,7 @@ export class SchemaCollector implements SqlComponentVisitor<void> {
         const columnCollector = new SelectableColumnCollector(this.tableColumnResolver, true, DuplicateDetectionMode.FullName);
         const columns = columnCollector.collect(query);
         
-        let queryColumns: { table: string, column: string }[];
+        let queryColumns: QueryColumn[];
         
         // Only filter JOIN condition columns when allowWildcardWithoutResolver is true
         // This preserves backward compatibility for existing tests
@@ -262,12 +262,12 @@ export class SchemaCollector implements SqlComponentVisitor<void> {
                             const selectColumnName = selectCol.value.column.name;
                             
                             // Exact match for explicit columns
-                            if (selectTableName === tableName && selectColumnName === columnName) {
+                            if (selectTableName === tableName && selectColumnName === columnName && selectCol.value.isWildcard === columnRef.isWildcard) {
                                 return true;
                             }
                             
                             // Wildcard match (table.* or *) - only include if we have a resolver
-                            if (selectColumnName === "*") {
+                            if (selectCol.value.isWildcard) {
                                 // If allowWildcardWithoutResolver is true and no resolver, exclude wildcard expansions
                                 if (this.allowWildcardWithoutResolver && this.tableColumnResolver === null) {
                                     return false;
@@ -288,7 +288,8 @@ export class SchemaCollector implements SqlComponentVisitor<void> {
                 })
                 .map(columnRef => ({
                     table: columnRef.getNamespace(),
-                    column: columnRef.column.name
+                    column: columnRef.column.name,
+                    wildcard: columnRef.isWildcard
                 }));
         } else {
             // Original behavior: include all columns including JOIN conditions
@@ -296,7 +297,8 @@ export class SchemaCollector implements SqlComponentVisitor<void> {
                 .map(column => column.value as ColumnReference)
                 .map(columnRef => ({
                     table: columnRef.getNamespace(),
-                    column: columnRef.column.name
+                    column: columnRef.column.name,
+                    wildcard: columnRef.isWildcard
                 }));
         }
 
@@ -361,12 +363,12 @@ export class SchemaCollector implements SqlComponentVisitor<void> {
     }
 
 
-    private processCollectTableSchema(tableName: string, tableAlias: string, queryColumns: { table: string, column: string }[], includeUnnamed: boolean = false): void {
+    private processCollectTableSchema(tableName: string, tableAlias: string, queryColumns: QueryColumn[], includeUnnamed: boolean = false): void {
         // Check if wildcard is present and handle based on configuration
         if (this.tableColumnResolver === null) {
             const hasWildcard = queryColumns
                 .filter((columnRef) => columnRef.table === tableAlias || (includeUnnamed && columnRef.table === ""))
-                .filter((columnRef) => columnRef.column === "*")
+                .filter((columnRef) => columnRef.wildcard)
                 .length > 0;
             
             // Handle error if wildcard is found and allowWildcardWithoutResolver is false (default behavior)
@@ -381,7 +383,7 @@ export class SchemaCollector implements SqlComponentVisitor<void> {
                     // Add wildcard columns to unresolved list
                     const wildcardColumns = queryColumns
                         .filter((columnRef) => columnRef.table === tableAlias || (includeUnnamed && columnRef.table === ""))
-                        .filter((columnRef) => columnRef.column === "*")
+                        .filter((columnRef) => columnRef.wildcard)
                         .map((columnRef) => columnRef.table ? `${columnRef.table}.*` : "*");
                     this.unresolvedColumns.push(...wildcardColumns);
                 } else {
@@ -392,7 +394,7 @@ export class SchemaCollector implements SqlComponentVisitor<void> {
         }
 
         let tableColumns = queryColumns
-            .filter((columnRef) => columnRef.column !== "*")
+            .filter((columnRef) => !columnRef.wildcard)
             .filter((columnRef) => columnRef.table === tableAlias || (includeUnnamed && columnRef.table === ""))
             .map((columnRef) => columnRef.column);
 
@@ -400,7 +402,7 @@ export class SchemaCollector implements SqlComponentVisitor<void> {
         this.tableSchemas.push(tableSchema);
     }
 
-    private processCTETableSchema(cte: CommonTable, cteAlias: string, queryColumns: { table: string, column: string }[], includeUnnamed: boolean = false): void {
+    private processCTETableSchema(cte: CommonTable, cteAlias: string, queryColumns: QueryColumn[], includeUnnamed: boolean = false): void {
         const cteName = cte.getSourceAliasName();
         
         // Get the columns that the CTE exposes by analyzing its SELECT clause
@@ -408,11 +410,10 @@ export class SchemaCollector implements SqlComponentVisitor<void> {
         
         // Filter query columns that reference this CTE
         const cteReferencedColumns = queryColumns
-            .filter((columnRef) => columnRef.table === cteAlias || (includeUnnamed && columnRef.table === ""))
-            .map((columnRef) => columnRef.column);
+            .filter((columnRef) => columnRef.table === cteAlias || (includeUnnamed && columnRef.table === ""));
 
         // Handle wildcards for CTEs
-        if (cteReferencedColumns.includes("*")) {
+        if (cteReferencedColumns.some(column => column.wildcard)) {
             if (this.tableColumnResolver !== null) {
                 // Try to resolve columns using the resolver first
                 const resolvedColumns = this.tableColumnResolver(cteName);
@@ -447,7 +448,7 @@ export class SchemaCollector implements SqlComponentVisitor<void> {
         }
 
         // Process specific column references
-        let tableColumns = cteReferencedColumns.filter((column) => column !== "*");
+        let tableColumns = cteReferencedColumns.map(column => column.column);
         
         // Validate column references against CTE columns in analyze mode
         if (this.isAnalyzeMode) {
@@ -517,7 +518,7 @@ export class SchemaCollector implements SqlComponentVisitor<void> {
             if (item.value instanceof ColumnReference) {
                 const columnName = item.identifier?.name || item.value.column.name;
                 
-                if (item.value.column.name === "*") {
+                if (item.value.isWildcard) {
                     const wildcardColumns = this.resolveWildcardInCTE(item.value, cte);
                     if (wildcardColumns === null) {
                         return []; // Wildcard couldn't be resolved
@@ -628,3 +629,8 @@ export class SchemaCollector implements SqlComponentVisitor<void> {
     }
 }
 
+interface QueryColumn {
+    table: string;
+    column: string;
+    wildcard: boolean;
+}

@@ -88,7 +88,7 @@ export class SelectOutputCollector {
         }
 
         const columnName = item.value.column.name;
-        if (columnName === "*") {
+        if (item.value.isWildcard) {
             return this.expandWildcard(item.value, fromClause);
         }
 
@@ -137,7 +137,7 @@ export class SelectOutputCollector {
         if (source.aliasExpression?.columns) {
             return source.aliasExpression.columns.map(column => ({
                 name: column.name,
-                value: new ColumnReference(sourceName ? [sourceName] : null, column.name),
+                value: ColumnReference.fromName(sourceName ? [sourceName] : null, column.name),
                 sourceAlias: sourceName,
                 sourceName: null,
                 sourceColumnName: column.name
@@ -185,7 +185,7 @@ export class SelectOutputCollector {
         const qualifier = sourceName ?? tableName;
         return this.tableColumnResolver(tableName).map(column => ({
             name: column,
-            value: new ColumnReference([qualifier], column),
+            value: ColumnReference.fromName([qualifier], column),
             sourceAlias: sourceName,
             sourceName: tableName,
             sourceColumnName: column
@@ -254,7 +254,9 @@ export class SelectOutputCollector {
     private qualifyOutputs(outputs: RawSelectOutputColumn[], sourceAlias: string | null, sourceName: string | null): RawSelectOutputColumn[] {
         return outputs.map(item => ({
             name: item.name,
-            value: new ColumnReference(sourceAlias ? [sourceAlias] : null, item.name),
+            value: item.value instanceof ColumnReference && item.value.isWildcard
+                ? new ColumnReference(sourceAlias, "*")
+                : ColumnReference.fromName(sourceAlias, item.name),
             sourceAlias,
             sourceName,
             sourceColumnName: item.name
@@ -262,7 +264,7 @@ export class SelectOutputCollector {
     }
 
     private createExplicitOutput(name: string, value: ValueComponent, fromClause: FromClause | null = null): RawSelectOutputColumn {
-        if (value instanceof ColumnReference && value.column.name !== "*") {
+        if (value instanceof ColumnReference && !value.isWildcard) {
             const sourceMetadata = this.resolveColumnSourceMetadata(value, fromClause);
             if (sourceMetadata) {
                 return {

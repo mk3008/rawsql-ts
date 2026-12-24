@@ -77,9 +77,12 @@ export const cloneValueComponent = (
     return ValueParser.parse(formatSqlComponent(expression, options));
 };
 
+// API output shape review: clone the AST directly so wildcard intent survives without a SQL round trip.
 export const cloneColumnReference = (reference: ColumnReference): ColumnReference => {
     const namespaces = reference.namespaces?.map(namespace => namespace.name) ?? null;
-    return new ColumnReference(namespaces, reference.column.name);
+    return reference.isWildcard
+        ? new ColumnReference(namespaces, "*")
+        : ColumnReference.fromName(namespaces, reference.column.name);
 };
 
 export const columnReferenceText = (reference: ColumnReference): string => {
@@ -88,7 +91,8 @@ export const columnReferenceText = (reference: ColumnReference): string => {
 };
 
 export const sameColumnReference = (left: ColumnReference, right: ColumnReference): boolean => {
-    return identifiersEqual(left.column.name, right.column.name)
+    return left.isWildcard === right.isWildcard
+        && identifiersEqual(left.column.name, right.column.name)
         && identifiersEqual(left.getNamespace(), right.getNamespace());
 };
 

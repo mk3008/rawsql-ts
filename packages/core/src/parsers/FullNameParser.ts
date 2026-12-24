@@ -42,6 +42,9 @@ export class FullNameParser {
         // Transfer positioned comments from the last parsed lexeme (the actual table/column name)
         if (newIndex > index) {
             const lastLexeme = lexemes[newIndex - 1];
+            if (name === "*" && (lastLexeme.type & TokenType.Identifier)) {
+                identifierString.isQuotedStar = true;
+            }
             if (lastLexeme.positionedComments && lastLexeme.positionedComments.length > 0) {
                 identifierString.positionedComments = [...lastLexeme.positionedComments];
             }

@@ -1,3 +1,4 @@
+import { isWildcard } from '../isWildcard';
 import {
   BinarySelectQuery,
   CTECollector,
@@ -1531,7 +1532,7 @@ function resolveSinglePhysicalWildcardPassthroughSource(
   if (!(query instanceof SimpleSelectQuery) || !query.fromClause || (query.fromClause.joins ?? []).length > 0) {
     return undefined;
   }
-  if (!hasWildcardSelectItem(query) || query.selectClause.items.some((item) => !(item.value instanceof ColumnReference && item.value.column.name === '*'))) {
+  if (!hasWildcardSelectItem(query) || query.selectClause.items.some((item) => !(item.value instanceof ColumnReference && isWildcard(item.value)))) {
     return undefined;
   }
 
@@ -1766,7 +1767,7 @@ function collectSourceExpandedSelectColumns(
   let unresolvedWildcardCount = 0;
 
   query.selectClause.items.forEach((item, itemIndex) => {
-    if (item.value instanceof ColumnReference && item.value.column.name === '*') {
+    if (item.value instanceof ColumnReference && isWildcard(item.value)) {
       const wildcardColumns = expandWildcardFromResolvedSources(item.value, sources, scopeId, outputIndex);
       if (wildcardColumns.length === 0) {
         unresolvedWildcardCount += 1;
@@ -2057,7 +2058,7 @@ function findSourceAlias(nodeId: string, sources: ResolvedSource[]): string | un
 
 function hasWildcardSelectItem(query: SimpleSelectQuery): boolean {
   return query.selectClause.items.some((item) =>
-    item.value instanceof ColumnReference && item.value.column.name === '*',
+    item.value instanceof ColumnReference && isWildcard(item.value),
   );
 }
 
@@ -2122,7 +2123,7 @@ function findSelectItemForRawsqlValue(
 ): SimpleSelectQuery['selectClause']['items'][number] | undefined {
   const valueSql = formatExpressionSql(value);
   return query.selectClause.items.find((item) =>
-    !(item.value instanceof ColumnReference && item.value.column.name === '*')
+    !(item.value instanceof ColumnReference && isWildcard(item.value))
     && formatExpressionSql(item.value) === valueSql,
   );
 }

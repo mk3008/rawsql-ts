@@ -567,7 +567,7 @@ export class FunctionExpressionParser {
         }
 
         // Handle wildcard case
-        if (idx < lexemes.length && lexemes[idx].value === "*") {
+        if (idx < lexemes.length && (lexemes[idx].type & TokenType.Operator) && lexemes[idx].value === "*") {
             const wildcard = new ColumnReference(null, "*");
             idx++;
             if (idx < lexemes.length && (lexemes[idx].type & TokenType.CloseParen)) {
@@ -658,7 +658,7 @@ export class FunctionExpressionParser {
         }
         
         // Handle wildcard case: count(*)
-        if (idx < lexemes.length && lexemes[idx].value === "*") {
+        if (idx < lexemes.length && (lexemes[idx].type & TokenType.Operator) && lexemes[idx].value === "*") {
             const wildcard = new ColumnReference(null, "*");
             idx++;
             

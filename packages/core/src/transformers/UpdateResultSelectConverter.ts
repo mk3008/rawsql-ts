@@ -146,7 +146,7 @@ export class UpdateResultSelectConverter {
     private static isWildcardReturningItem(item: SelectItem): boolean {
         return (
             item.value instanceof ColumnReference &&
-            item.value.column.name === '*'
+            item.value.isWildcard
         );
     }
 
@@ -202,7 +202,7 @@ export class UpdateResultSelectConverter {
         }
 
         this.ensureColumnExists(columnName, tableDefinition);
-        return new ColumnReference(targetAlias, columnName);
+        return ColumnReference.fromName(targetAlias, columnName);
     }
 
     private static getColumnReferenceName(column: ColumnReference): string {

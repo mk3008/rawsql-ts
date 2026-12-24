@@ -1554,7 +1554,7 @@ export class StaticPredicatePlacementOptimizer {
             }
 
             return item.value instanceof ColumnReference
-                && item.value.column.name !== "*"
+                && !item.value.isWildcard
                 && identifiersEqual(item.value.column.name, columnName);
         });
     }
@@ -1567,7 +1567,7 @@ export class StaticPredicatePlacementOptimizer {
     ): SelectOutputColumn[] {
         const matches: SelectOutputColumn[] = [];
         query.selectClause.items.forEach((item, outputIndex) => {
-            if (item.identifier || !(item.value instanceof ColumnReference) || item.value.column.name !== "*") {
+            if (item.identifier || !(item.value instanceof ColumnReference) || !item.value.isWildcard) {
                 return;
             }
 
@@ -1578,8 +1578,8 @@ export class StaticPredicatePlacementOptimizer {
 
             if (targetColumn === "ambiguous") {
                 matches.push(
-                    this.createInferredOutputColumn(columnName, new ColumnReference(null, columnName), outputIndex),
-                    this.createInferredOutputColumn(columnName, new ColumnReference(null, columnName), outputIndex)
+                    this.createInferredOutputColumn(columnName, ColumnReference.fromName(null, columnName), outputIndex),
+                    this.createInferredOutputColumn(columnName, ColumnReference.fromName(null, columnName), outputIndex)
                 );
                 return;
             }
@@ -1651,7 +1651,7 @@ export class StaticPredicatePlacementOptimizer {
     }
 
     private createColumnForBinding(binding: SourceBinding, columnName: string): ColumnReference {
-        return new ColumnReference(binding.alias ? [binding.alias] : null, columnName);
+        return ColumnReference.fromName(binding.alias ? [binding.alias] : null, columnName);
     }
 
     private createInferredOutputColumn(name: string, value: ColumnReference, outputIndex: number): SelectOutputColumn {

@@ -387,7 +387,7 @@ export class SimpleSelectQuery extends SqlComponent implements SelectQuery, CTEM
                 const expr = new BinaryExpression(
                     valueSet.value,
                     '=',
-                    new ColumnReference([sourceAlias], valueSet.name)
+                    ColumnReference.fromName([sourceAlias], valueSet.name)
                 );
                 if (joinCondition) {
                     joinCondition = new BinaryExpression(

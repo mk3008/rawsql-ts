@@ -1,3 +1,4 @@
+import { isWildcard } from '../../isWildcard';
 import {
   BinaryExpression,
   BinarySelectQuery,
@@ -1571,7 +1572,7 @@ function hasWildcard(statement: unknown): boolean {
   const visit = (value: unknown): boolean => {
     if (!value || typeof value !== 'object' || seen.has(value)) return false;
     seen.add(value);
-    if (value instanceof ColumnReference && identifierValue(value.column) === '*') return true;
+    if (value instanceof ColumnReference && isWildcard(value)) return true;
     return Object.values(value).some((nested) => Array.isArray(nested) ? nested.some(visit) : visit(nested));
   };
   return visit(statement);

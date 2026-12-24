@@ -125,3 +125,9 @@ describe('inspectQueryContract', () => {
     });
   });
 });
+
+it('resolves a quoted star without requiring wildcard expansion or DDL', () => {
+  const result = inspectQueryContract({ sql: 'select t."*" from t' });
+  expect(result.outputColumns).toEqual([{ name: '*', outputIndex: 0, source: { columnName: '*', tableName: 't' } }]);
+  expect(result.diagnostics).toEqual([]);
+});

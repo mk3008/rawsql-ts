@@ -63,6 +63,20 @@ export class ColumnReference extends SqlComponent {
             return new IdentifierString(this.qualifiedName.name.value);
         }
     }
+    /** A bare star expands columns. A delimited star names one column. */
+    get isWildcard(): boolean {
+        return this.column.name === "*" && !this.column.isQuotedStar;
+    }
+
+    /** Build a reference from a resolved column name, including a literal star. */
+    static fromName(namespaces: string | string[] | IdentifierString[] | null, name: string): ColumnReference {
+        const identifier = new IdentifierString(name);
+        if (name === "*") {
+            identifier.isQuotedStar = true;
+        }
+        return new ColumnReference(namespaces, identifier);
+    }
+
     static kind = Symbol("ColumnReference");
     qualifiedName: QualifiedName; constructor(namespaces: string | string[] | IdentifierString[] | null, column: string | IdentifierString) {
         super();
@@ -334,6 +348,8 @@ export class RawString extends SqlComponent {
 
 export class IdentifierString extends SqlComponent {
     static kind = Symbol("IdentifierString");
+    /** Present only for a delimited or resolved identifier named "*". */
+    declare isQuotedStar?: true;
     name: string;
     constructor(alias: string) {
         super();

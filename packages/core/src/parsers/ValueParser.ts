@@ -398,7 +398,7 @@ export class ValueParser {
             }
 
             // If the next element is `*`, treat `*` as an Identifier
-            if (idx < lexemes.length && lexemes[idx].value === "*") {
+            if (idx < lexemes.length && (lexemes[idx].type & TokenType.Operator) && lexemes[idx].value === "*") {
                 const wildcard = new ColumnReference(null, "*");
                 // Transfer opening paren comments to wildcard
                 if (openParenToken.positionedComments && openParenToken.positionedComments.length > 0) {

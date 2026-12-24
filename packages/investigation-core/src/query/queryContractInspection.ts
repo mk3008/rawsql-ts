@@ -1,3 +1,4 @@
+import { isWildcard } from '../isWildcard';
 import {
   ColumnReference,
   CTECollector,
@@ -149,7 +150,7 @@ function collectOutputColumns(
   const resolver = schemaFacts ? createTableColumnResolver(schemaFacts) : null;
   const collected = new SelectOutputCollector(resolver).collect(query);
   const hasWildcard = query.selectClause.items.some((item) =>
-    item.value instanceof ColumnReference && item.value.column.name === '*'
+    item.value instanceof ColumnReference && isWildcard(item.value)
   );
   if (hasWildcard) {
     if (collected.length === 0) {

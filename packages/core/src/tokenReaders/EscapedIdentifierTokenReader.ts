@@ -47,6 +47,10 @@ export class EscapedIdentifierTokenReader extends BaseTokenReader {
             return false;
         }
         
+        if (this.input.startsWith('[*]', this.position)) {
+            return true;
+        }
+
         // Look ahead to see what's inside the brackets
         const start = this.position + 1; // after opening bracket
         let pos = start;

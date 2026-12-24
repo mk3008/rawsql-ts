@@ -4,6 +4,7 @@ import { TableColumnResolver } from '../transformers/TableColumnResolver';
 import { SelectQueryParser } from '../parsers/SelectQueryParser';
 import { SimpleSelectQuery } from '../models/SimpleSelectQuery';
 import { JoinUsingClause, TableSource } from '../models/Clause';
+import { ColumnReferenceCollector } from '../transformers/ColumnReferenceCollector';
 import { CTECollector } from '../transformers/CTECollector';
 import { TableSourceCollector } from '../transformers/TableSourceCollector';
 
@@ -195,7 +196,8 @@ function classifyUnqualifiedColumns(
     const ambiguous: string[] = [];
     const unresolved: string[] = [];
     for (const columnName of columnNames) {
-        if (columnName === '*' || columnName.endsWith('.*')) {
+        if ((columnName === '*' || columnName.endsWith('.*')) &&
+            new ColumnReferenceCollector().collect(sqlComponent).some(ref => ref.isWildcard && ref.toString() === columnName)) {
             unresolved.push(columnName);
             continue;
         }

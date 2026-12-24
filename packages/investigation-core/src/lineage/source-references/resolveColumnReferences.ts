@@ -1,3 +1,4 @@
+import { isWildcard } from '../../isWildcard';
 import { ColumnReference, InlineQuery } from 'rawsql-ts';
 import type { LineageColumnRef, LineageUnresolvedColumnReference } from '../../domain/lineage';
 import type { SourceReferenceTarget } from './sourceReferences.types';
@@ -31,7 +32,7 @@ export function resolveColumnReferencesWithIssues(
   const seenUnresolved = new Set<string>();
   for (const reference of collectColumnReferences(value, options)) {
     const columnName = reference.column.name;
-    if (columnName === '*') {
+    if (isWildcard(reference)) {
       continue;
     }
 

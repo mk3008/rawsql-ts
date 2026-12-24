@@ -236,7 +236,7 @@ export class CreateTableQuery extends SqlComponent {
         } else if (this.columns.length > 0) {
             // Use defined column names when the table definition is DDL-based.
             selectItems = this.columns.map(column => new SelectItem(
-                new ColumnReference(null, column.name),
+                ColumnReference.fromName(null, column.name.name),
                 column.name.name
             ));
         } else {

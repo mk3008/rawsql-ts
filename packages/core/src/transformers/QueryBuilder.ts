@@ -182,7 +182,7 @@ export class QueryBuilder {
         const fromClause = new FromClause(sourceExpr, null);
 
         // Create SELECT clause with all columns
-        const selectItems = query.columnAliases.map(name => new SelectItem(new ColumnReference("vq", name), name));
+        const selectItems = query.columnAliases.map(name => new SelectItem(ColumnReference.fromName("vq", name), name));
         const selectClause = new SelectClause(selectItems, null);
 
         // Create the final simple select query
@@ -507,7 +507,7 @@ export class QueryBuilder {
         const items = QueryBuilder.collectSelectItems(selectQuery);
         const names: string[] = [];
         for (const item of items) {
-            if (!item.name || item.name === '*') {
+            if (!item.name || (item.value instanceof ColumnReference && item.value.isWildcard)) {
                 throw new Error(
                     `Columns cannot be inferred from the selectQuery. ` +
                     `Make sure you are not using wildcards or unnamed columns.`
@@ -749,7 +749,7 @@ export class QueryBuilder {
     }
 
     private static toColumnReference(alias: string, column: string): ColumnReference {
-        return new ColumnReference(alias, column);
+        return ColumnReference.fromName(alias, column);
     }
 
     private static mergeUniqueColumns(columns: string[]): string[] {

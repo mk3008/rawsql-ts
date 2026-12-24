@@ -174,3 +174,13 @@ function writeSql(workspace: string, relativePath: string, sql: string): void {
   mkdirSync(path.dirname(filePath), { recursive: true });
   writeFileSync(filePath, sql);
 }
+
+it('does not report a quoted star as a potential match for other columns', () => {
+  const workspace = temporaryWorkspace();
+  writeSql(workspace, 'queries/named.sql', 'select o."*" from public.orders o');
+  writeSql(workspace, 'queries/all.sql', 'select o.* from public.orders o');
+  const report = buildSqlFileUsageReport({
+    kind: 'column', rawTarget: 'public.orders.customer_id', rootDir: workspace, scopeDir: 'queries', view: 'detail',
+  });
+  expect(report.matches).toMatchObject([{ sql_file: 'queries/all.sql' }]);
+});

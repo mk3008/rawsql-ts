@@ -216,7 +216,7 @@ export class WildcardColumnInferenceCollector {
 
         const singleUnqualifiedTarget = query.fromClause.getSources().length === 1 && targets.length === 1 ? targets[0] : null;
         for (const reference of this.flattenReferences(this.clauseCollector.collect(query))) {
-            if (reference.column === "*") {
+            if (reference.reference.isWildcard) {
                 continue;
             }
 
@@ -397,7 +397,7 @@ export class WildcardColumnInferenceCollector {
 
         const explicitColumns = new SelectOutputCollector()
             .collect(query)
-            .filter(item => !(item.value instanceof ColumnReference && item.value.column.name === "*"))
+            .filter(item => !(item.value instanceof ColumnReference && item.value.isWildcard))
             .map(item => ({
                 outputName: item.name,
                 sourceAlias: item.sourceAlias,
@@ -417,7 +417,7 @@ export class WildcardColumnInferenceCollector {
         outputIndex: number,
         fromClause: FromClause | null
     ): WildcardColumnInferenceWildcard | "unqualifiedWildcardMultipleSources" | null {
-        if (!(item.value instanceof ColumnReference) || item.value.column.name !== "*") {
+        if (!(item.value instanceof ColumnReference) || !item.value.isWildcard) {
             return null;
         }
 

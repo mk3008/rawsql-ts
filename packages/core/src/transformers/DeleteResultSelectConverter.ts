@@ -135,7 +135,7 @@ export class DeleteResultSelectConverter {
     private static isWildcardReturningItem(item: SelectItem): boolean {
         return (
             item.value instanceof ColumnReference &&
-            item.value.column.name === '*'
+            item.value.isWildcard
         );
     }
 
@@ -182,7 +182,7 @@ export class DeleteResultSelectConverter {
                 : context.targetAlias
                     ? [context.targetAlias]
                     : null;
-        return new ColumnReference(columnNamespace, parsedColumn.column);
+        return ColumnReference.fromName(columnNamespace, parsedColumn.column);
     }
 
     private static getReturningAlias(item: SelectItem): string | null {
