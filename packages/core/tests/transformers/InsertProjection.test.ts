@@ -32,6 +32,16 @@ describe('INSERT selection by output name', () => {
 
     test.each([
         ['select *, 10-x as "*" from src order by 1 limit 1', ['*'], { '*': 5 }],
+        ['select *, 10-main.src.x as "*" from main.src order by 1 desc limit 1', ['*'], { '*': 4 }],
+        ['select s.*, 10-s.x as "*" from main.src s where s.x > 5 order by 1 limit 1', ['*'], { '*': 4 }],
+        ['select *, 10-main.src.x as answer, main.src.x as n from main.src order by 1 desc limit 1', ['n', 'answer'], { n: 6, answer: 4 }],
+        ['select 10-src.x as "*", src.* from src where src.x > 5 order by 1 limit 1', ['*'], { '*': 4 }],
+        ['select 10-src.x as "*", 1 as n, 2 as n from src order by 1 limit 1', ['*'], { '*': 4 }],
+        ['select 10-s.x as answer, s.* from main.src s where s.x > 4 order by 1 desc limit 1', ['answer'], { answer: 5 }],
+        ['select 7 as n, 10-s.x as answer, s.* from src s order by 2, 1 limit 1', ['n', 'answer'], { n: 7, answer: 4 }],
+        ['select s.*, 10-s.x as answer from src s order by s.x desc limit 1', ['answer'], { answer: 4 }],
+        ['select 1 as n, 2 as n, 10-src.x as answer from src order by 3 limit 1', ['answer'], { answer: 4 }],
+        ['select x as n, 10-x as answer from src order by 1 limit 1', ['answer', 'n'], { answer: 5, n: 5 }],
         ['select s.*, 10-x as answer from src s order by 1 desc limit 1', ['answer'], { answer: 4 }],
         ['select s.*, 12-s.x as answer, 7 as n from src s order by 1 limit 1 offset 1', ['n', 'answer'], { n: 7, answer: 6 }],
         ['select *, rowid as answer from src order by 1 desc limit 1', ['answer'], { answer: 2 }],

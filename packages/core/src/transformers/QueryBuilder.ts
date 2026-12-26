@@ -3,6 +3,7 @@ import { UpdateQuery } from '../models/UpdateQuery';
 import { DeleteQuery } from '../models/DeleteQuery';
 import { MergeQuery, MergeWhenClause, MergeUpdateAction, MergeDeleteAction, MergeInsertAction, MergeDoNothingAction } from '../models/MergeQuery';
 import { BinaryExpression, ColumnReference, InlineQuery, LiteralValue, UnaryExpression, ValueComponent, ValueList } from '../models/ValueComponent';
+import { ColumnReferenceCollector } from './ColumnReferenceCollector';
 import { SelectOutputCollector } from './SelectOutputCollector';
 import { SelectValueCollector } from './SelectValueCollector';
 import { BinarySelectQuery, SelectQuery, SimpleSelectQuery, ValuesQuery } from "../models/SelectQuery";
@@ -549,82 +550,109 @@ export class QueryBuilder {
     }
 
     private static projectInsertColumns(query: SimpleSelectQuery, columns: string[]): SimpleSelectQuery {
-        const names = query.selectClause.items.map(item => QueryBuilder.getSelectItemName(item));
-        if (names.length === columns.length && columns.every((name, index) => name === names[index])) {
+        const items = query.selectClause.items;
+        const names = items.map(item => QueryBuilder.getSelectItemName(item));
+        const selected = columns.map(name => items[names.indexOf(name)]);
+        if (items.length === columns.length && items.every((item, index) => item === selected[index])) {
             return query;
         }
 
-        // Keep ordinals and aliases bound to the original SELECT. A resolved wildcard
-        // output also needs a named reference because it has no individual SelectItem.
-        if (query.orderByClause || columns.some(name => !names.includes(name))) {
-            // A partially expanded list cannot prove that a derived name identifies
-            // the requested position. Even folded duplicates can rename later outputs.
-            const outputs = new SelectOutputCollector(null, null, { requireComplete: true }).collect(query);
-            if (!outputs.length) {
-                return QueryBuilder.projectOrderedWildcard(query, columns);
-            }
+        // Prefer the original scope. An unselected duplicate does not affect a
+        // positional key, and filtering the list need not move WHERE or FROM.
+        const scalar = (value: ValueComponent): boolean =>
+            value instanceof LiteralValue || value instanceof ColumnReference ||
+            (value instanceof BinaryExpression && scalar(value.left) && scalar(value.right));
+        const simple = !query.selectClause.distinct && !query.groupByClause && !query.havingClause &&
+            items.every(item => selected.includes(item) || scalar(item.value));
+        const filters = query.whereClause ? new ColumnReferenceCollector().collect(query.whereClause) : [];
+        const usesAlias = (item: SelectItem) => item.identifier && filters.some(ref =>
+            !ref.namespaces && ref.column.name.toLowerCase() === item.identifier?.name.toLowerCase());
+        if (simple && selected.every(Boolean) && !items.some(item => !selected.includes(item) && usesAlias(item)) &&
+            QueryBuilder.rebindInsertOrder(query, selected)) {
+            query.selectClause.items = selected;
+            return query;
+        }
+
+        // Only a complete list can establish that a derived name still identifies
+        // the same output after wildcard expansion and case folding.
+        const outputs = new SelectOutputCollector(null, null, { requireComplete: true }).collect(query);
+        if (outputs.length) {
             const folded = new Set(outputs.map(output => output.name.toLowerCase()));
             if (folded.size !== outputs.length || !columns.every(name => outputs.some(output => output.name === name))) {
                 throw new Error('Cannot safely reference ambiguous or missing INSERT outputs by name.');
             }
             const alias = 'insert_source';
-            const items = columns.map(name => new SelectItem(ColumnReference.fromName(alias, name)));
             return new SimpleSelectQuery({
-                selectClause: new SelectClause(items),
+                selectClause: new SelectClause(columns.map(name => new SelectItem(ColumnReference.fromName(alias, name)))),
                 fromClause: new FromClause(new SourceExpression(new SubQuerySource(query), new SourceAliasExpression(alias, null)), null)
             });
         }
 
-        QueryBuilder.rebuildSelectClause(query, columns);
-        return query;
-    }
-
-    private static projectOrderedWildcard(query: SimpleSelectQuery, columns: string[]): SimpleSelectQuery {
-        const [first, ...rest] = query.selectClause.items;
+        // With unknown width only the first position of a leading wildcard is
+        // certain. Keep the sort and filters inside the original single source.
+        const first = items[0].value;
         const from = query.fromClause;
         const order = query.orderByClause?.order;
         const key = order?.[0] instanceof OrderByItem ? order[0].value : order?.[0];
-        const unsafe = new Error('Cannot safely project INSERT columns across an unresolved wildcard.');
-        if (!from || !(from.source.datasource instanceof TableSource) || from.joins?.length ||
-            query.withClause || query.whereClause || query.selectClause.distinct || query.groupByClause ||
-            query.havingClause || query.windowClause || query.forClause ||
+        if (!simple || !selected.every(Boolean) || items.some(usesAlias) ||
+            !(first instanceof ColumnReference && first.isWildcard) ||
+            !from || !(from.source.datasource instanceof TableSource) || from.joins?.length ||
+            query.withClause || query.windowClause || query.forClause ||
             order?.length !== 1 || !(key instanceof LiteralValue) || key.value !== 1) {
-            throw unsafe;
+            throw new Error('Cannot safely project INSERT columns across an unresolved wildcard.');
         }
+        return QueryBuilder.projectOrderedWildcard(query, selected);
+    }
 
-        // Do not move or discard aggregates, subqueries or window expressions.
-        const inputs = new Map<string, SelectItem>();
-        const rowLocal = (value: ValueComponent): boolean => {
-            if (value instanceof ColumnReference && !value.isWildcard) {
-                // Some input columns are accessible explicitly but absent from *.
-                // If * already exposes this name, both references read the same field.
-                inputs.set(value.column.name, new SelectItem(value, value.column.name));
-                return true;
+    private static rebindInsertOrder(query: SimpleSelectQuery, selected: SelectItem[]): boolean {
+        if (!query.orderByClause) return true;
+        const items = query.selectClause.items;
+        const wildcard = items.findIndex(item => item.value instanceof ColumnReference && item.value.isWildcard);
+        const order = [];
+        for (const term of query.orderByClause.order) {
+            const key = term instanceof OrderByItem ? term.value : term;
+            if (key instanceof ColumnReference && key.namespaces) {
+                order.push(term);
+                continue;
             }
-            return value instanceof LiteralValue ||
-                (value instanceof BinaryExpression && rowLocal(value.left) && rowLocal(value.right));
-        };
-        // ORDER BY 1 still addresses the same expression if the first item stays first.
-        if (QueryBuilder.getSelectItemName(first) === columns[0] &&
-            rest.every(({ value }) => (value instanceof ColumnReference && value.isWildcard) || rowLocal(value))) {
-            QueryBuilder.rebuildSelectClause(query, columns);
-            return query;
+            if (!(key instanceof LiteralValue) || typeof key.value !== 'number' || !Number.isInteger(key.value)) return false;
+            const index = key.value - 1;
+            if (index < 0 || index >= items.length || (wildcard >= 0 && index >= wildcard)) return false;
+            const position = selected.indexOf(items[index]);
+            if (position < 0) return false;
+            const ordinal = new LiteralValue(position + 1);
+            order.push(term instanceof OrderByItem ? new OrderByItem(ordinal, term.sortDirection, term.nullsPosition) : ordinal);
         }
+        query.orderByClause = new OrderByClause(order);
+        return true;
+    }
 
-        // For a leading wildcard, order and limit the single source first. Evaluate
-        // only row-local expressions outside, never a name shared with the wildcard.
-        const alias = from.getSourceAliasName();
-        if (!alias || !(first.value instanceof ColumnReference && first.value.isWildcard) ||
-            !rest.every(item => rowLocal(item.value))) {
-            throw unsafe;
-        }
-        const source = new SimpleSelectQuery({ ...query, selectClause: new SelectClause([first, ...inputs.values()]) });
-        const projected = new SimpleSelectQuery({
-            selectClause: new SelectClause(rest),
+    private static projectOrderedWildcard(query: SimpleSelectQuery, selected: SelectItem[]): SimpleSelectQuery {
+        const alias = 'insert_source';
+        const inputs = new Map<string, SelectItem>();
+        // Physical qualifiers belong to the inner query. Rebuild each outer
+        // reference from the corresponding input, including fields absent from *.
+        const rebind = (value: ValueComponent): ValueComponent => {
+            if (value instanceof LiteralValue) return value;
+            if (value instanceof ColumnReference && !value.isWildcard) {
+                const name = value.column.name;
+                inputs.set(name, new SelectItem(value, name));
+                return ColumnReference.fromName(alias, name);
+            }
+            if (value instanceof BinaryExpression) {
+                return new BinaryExpression(rebind(value.left), value.operator.value, rebind(value.right));
+            }
+            throw new Error('Cannot safely move this INSERT expression outside its source.');
+        };
+        const projected = selected.map(item => new SelectItem(rebind(item.value), item.identifier?.name));
+        const source = new SimpleSelectQuery({
+            ...query,
+            selectClause: new SelectClause([query.selectClause.items[0], ...inputs.values()])
+        });
+        return new SimpleSelectQuery({
+            selectClause: new SelectClause(projected),
             fromClause: new FromClause(new SourceExpression(new SubQuerySource(source), new SourceAliasExpression(alias, null)), null)
         });
-        QueryBuilder.rebuildSelectClause(projected, columns);
-        return projected;
     }
 
     private static prepareUpdateColumns(selectQuery: SimpleSelectQuery, primaryKeys: string[], explicitColumns: string[] | null): string[] {
