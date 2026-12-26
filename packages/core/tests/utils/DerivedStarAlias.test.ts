@@ -148,3 +148,90 @@ describe('physical star owners in nested queries', () => {
         });
     });
 });
+
+describe('visible named stars in correlated scopes', () => {
+    test.each([
+        'select id from t where exists (select [*] from t)',
+        'select id from t where exists (select [*] from t as inner_t)',
+        'select (select "*") from t',
+        'select (select (select [*] from t)) from t',
+    ])('checks the missing column even with a parent scope in %s', sql => {
+        const db = new DatabaseSync(':memory:');
+        try {
+            db.exec('create table t(id integer)');
+            expect(() => db.prepare(sql)).toThrow(/no such column/);
+            for (const input of [sql, SelectQueryParser.parse(sql)]) {
+                expect(SqlSchemaValidator.analyze(input, () => ['id'])).toMatchObject({
+                    valid: false, diagnostics: [{ code: 'COLUMN_NOT_DEFINED', tableName: 't', columnName: '*' }]
+                });
+                expect(() => SqlSchemaValidator.validate(input, () => ['id'])).toThrow("Table 't' contains undefined columns: *.");
+                expect(SqlSchemaValidator.analyze(input, () => ['id', '*'])).toEqual({ valid: true, diagnostics: [] });
+            }
+        } finally {
+            db.close();
+        }
+    });
+
+    test.each([
+        ['select (select [*] from t) from u', 't'],
+        ['select (select [*] from t) from u', 'u'],
+        ['select (select (select [*] from t)) from u', 'u'],
+    ])('accepts %s when %s supplies the column', (sql, owner) => {
+        const db = new DatabaseSync(':memory:');
+        try {
+            const resolver = (table: string) => table === owner ? ['id', '*'] : ['id'];
+            db.exec(`create table t(id integer); create table u(id integer); alter table ${owner} add column "*" integer`);
+            expect(() => db.prepare(sql)).not.toThrow();
+            expect(SqlSchemaValidator.analyze(sql, resolver)).toEqual({ valid: true, diagnostics: [] });
+        } finally {
+            db.close();
+        }
+    });
+
+    test.each([
+        'select (select a."*" from t as a("*")) from u',
+        'select (select "*" from t as a("*")) from u',
+        'select (select a."*") from t as a("*")',
+        'select a."*" from t as a("*")',
+        'select (select [*] from t) from u as a("*")',
+    ])('uses the source column alias rather than a physical star in %s', sql => {
+        for (const input of [sql, SelectQueryParser.parse(sql)]) {
+            expect(SqlSchemaValidator.analyze(input, () => ['id'])).toEqual({ valid: true, diagnostics: [] });
+            expect(() => SqlSchemaValidator.validate(input, () => ['id'])).not.toThrow();
+        }
+    });
+
+    test.each([
+        'select (select a."*" from t as a("*")) from u',
+        'select (select "*" from u) from t as a("*")',
+    ])('detects a source alias colliding with an unrenamed column in %s', sql => {
+        expect(SqlSchemaValidator.analyze(sql, name => name === 't' ? ['id', '*'] : ['id'])).toMatchObject({
+            valid: false, diagnostics: [{ code: 'COLUMN_REFERENCE_AMBIGUOUS', columnNames: ['*'] }]
+        });
+    });
+
+    test('counts an aliased star once when classifying unqualified join references', () => {
+        const sql = 'select "*" from t as a("*") join u on 1=1';
+        expect(SqlSchemaValidator.analyze(sql, () => ['id'])).toEqual({ valid: true, diagnostics: [] });
+        expect(SqlSchemaValidator.analyze(sql, name => name === 't' ? ['id'] : ['id', '*'])).toMatchObject({
+            valid: false, diagnostics: [{ code: 'COLUMN_REFERENCE_AMBIGUOUS', columnNames: ['*'] }]
+        });
+    });
+
+    test('keeps the unaliased suffix and independent references to the same table', () => {
+        const sql = 'select t."*", (select a."*" from t as a("*")) from t';
+        expect(SqlSchemaValidator.analyze(sql, () => ['id'])).toMatchObject({
+            valid: false, diagnostics: [{ code: 'COLUMN_NOT_DEFINED', tableName: 't', columnName: '*' }]
+        });
+        const partial = 'select (select a."*" from t as a(first_col)) from u';
+        expect(SqlSchemaValidator.analyze(partial, () => ['id', '*'])).toEqual({ valid: true, diagnostics: [] });
+        expect(SqlSchemaValidator.analyze(partial, () => ['id']).valid).toBe(false);
+    });
+
+    test('keeps a limitation when an outer derived source might supply a missing local name', () => {
+        const sql = 'select (select [*] from t) from (select 1 as "*") u';
+        expect(SqlSchemaValidator.analyze(sql, () => ['id'])).toMatchObject({
+            valid: true, diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED', columnNames: ['*'] }]
+        });
+    });
+});

@@ -53,3 +53,12 @@ test.each(['', ' order by "*"'])('warns when only the shadowed outer table has t
     diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED', category: 'limitation', severity: 'warning', columnNames: ['*'] }],
   });
 });
+
+test('distinguishes a missing correlated column from a declared source alias', () => {
+  const ddl = [{ sql: 'create table t(id integer); create table u(id integer);' }];
+  expect(validateSql({ sql: 'select id from t where exists (select [*] from t)', ddl })).toMatchObject({
+    valid: false, diagnostics: [{ code: 'COLUMN_NOT_DEFINED', tableName: 't', columnName: '*', severity: 'error' }],
+  });
+  expect(validateSql({ sql: 'select (select a."*" from t as a("*")) from u', ddl }))
+    .toMatchObject({ valid: true, diagnostics: [] });
+});
