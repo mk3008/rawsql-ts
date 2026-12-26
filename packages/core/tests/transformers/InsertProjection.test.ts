@@ -33,6 +33,8 @@ describe('INSERT selection by output name', () => {
     test.each([
         ['select *, 10-x as "*" from src order by 1 limit 1', ['*'], { '*': 5 }],
         ['select s.*, 10-x as answer from src s order by 1 desc limit 1', ['answer'], { answer: 4 }],
+        ['select s.*, 12-s.x as answer, 7 as n from src s order by 1 limit 1 offset 1', ['n', 'answer'], { n: 7, answer: 6 }],
+        ['select *, rowid as answer from src order by 1 desc limit 1', ['answer'], { answer: 2 }],
         ['with d(x) as (select 5 as "*") select 9 as "*", d.* from d', ['*'], { '*': 9 }],
         ['with d(x) as (select 5 as answer) select 9 as answer, d.* from d', ['answer'], { answer: 9 }],
         ['with d("*") as (select 5 as x) select a.*, 7 as n from d a', ['n', '*'], { n: 7, '*': 5 }],
@@ -50,6 +52,40 @@ describe('INSERT selection by output name', () => {
         } finally {
             db.close();
         }
+    });
+
+    test.each([
+        ['ANSWER', 'answer'],
+        ['answer', 'answer'],
+        ['*', '*'],
+    ])('keeps the explicit alias when the ordered wildcard contains %s', (physical, name) => {
+        const db = new DatabaseSync(':memory:');
+        try {
+            db.exec(`create table src("${physical}" integer); insert into src values (5); create table dst("${name}" integer)`);
+            const expression = `9 as "${name}"`;
+            for (const projection of [`*, ${expression}`, `${expression}, src.*`]) {
+                const sql = `select ${projection} from src order by 1 limit 1`;
+                const insert = SelectQueryParser.parse(sql).toInsertQuery({ target: 'dst', columns: [name] });
+                db.exec(new SqlFormatter().format(insert).formattedSql);
+                expect(db.prepare('select * from dst').all(), sql).toEqual([{ [name]: 9 }]);
+                db.exec('delete from dst');
+            }
+        } finally {
+            db.close();
+        }
+    });
+
+    test.each([
+        'select 5 as "ANSWER", 9 as answer order by 1',
+        'select d.*, 9 as answer from (select 5 as "ANSWER") d order by 1',
+        'with d("ANSWER") as (select 5 as x) select d.*, 9 as answer from d order by 1',
+        'select *, 9 as answer from src order by 2 limit 1',
+        'select 9 as answer, *, count(*) as n from src order by 1',
+        'select src.*, d.* from src cross join (select 9 as answer) d',
+        'select d.* from (select *, 9 as answer from src) d',
+    ])('rejects an unsafe derived column reference in %s', sql => {
+        expect(() => SelectQueryParser.parse(sql).toInsertQuery({ target: 'dst', columns: ['answer'] }))
+            .toThrow(/safely/);
     });
 
     test.each(['*', 'answer'])('rejects a duplicate name exposed by the CTE column list (%s)', name => {

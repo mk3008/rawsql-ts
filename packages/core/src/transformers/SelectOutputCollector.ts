@@ -142,17 +142,18 @@ export class SelectOutputCollector {
     }
 
     private collectSourceExpression(sourceName: string | null, source: SourceExpression): RawSelectOutputColumn[] {
-        if (source.aliasExpression?.columns) {
-            return source.aliasExpression.columns.map(column => ({
+        const cte = this.findCommonTable(source);
+        const columns = source.aliasExpression?.columns ?? cte?.aliasExpression.columns;
+        if (columns) {
+            return columns.map(column => ({
                 name: column.name,
                 value: ColumnReference.fromName(sourceName ? [sourceName] : null, column.name),
                 sourceAlias: sourceName,
-                sourceName: null,
+                sourceName: cte?.getSourceAliasName() ?? null,
                 sourceColumnName: column.name
             }));
         }
 
-        const cte = this.findCommonTable(source);
         if (cte) {
             const innerCommonTables = this.commonTables.filter(item => item.getSourceAliasName() !== cte.getSourceAliasName());
             const innerOutputs = this.collectCteQuery(cte.query, innerCommonTables);
