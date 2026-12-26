@@ -64,7 +64,7 @@ export class SelectOutputCollector {
         return [];
     }
 
-    private collectSimpleSelectQuery(query: SimpleSelectQuery): RawSelectOutputColumn[] {
+    private collectSimpleSelectQuery(query: SimpleSelectQuery, aliases: string[] = []): RawSelectOutputColumn[] {
         const previousCommonTables = this.commonTables;
         if (this.commonTables.length === 0) {
             this.commonTables = this.commonTableCollector.collect(query);
@@ -73,11 +73,20 @@ export class SelectOutputCollector {
         try {
             const outputs: RawSelectOutputColumn[] = [];
             for (const item of query.selectClause.items) {
+                // Apply CTE aliases to actual slots before unnamed scalars can be omitted.
+                const alias = aliases[outputs.length];
+                if (alias && !(item.value instanceof ColumnReference && item.value.isWildcard)) {
+                    outputs.push(this.createExplicitOutput(alias, item.value, query.fromClause));
+                    continue;
+                }
                 const columns = this.collectSelectItem(item, query.fromClause);
-                if (this.options.requireComplete && columns.length === 0) return [];
-                outputs.push(...columns);
+                if ((alias || this.options.requireComplete) && columns.length === 0) return [];
+                for (const column of columns) {
+                    column.name = aliases[outputs.length] ?? column.name;
+                    outputs.push(column);
+                }
             }
-            return outputs;
+            return this.options.requireComplete && aliases.length > outputs.length ? [] : outputs;
         } finally {
             this.commonTables = previousCommonTables;
         }
@@ -142,21 +151,20 @@ export class SelectOutputCollector {
     }
 
     private collectSourceExpression(sourceName: string | null, source: SourceExpression): RawSelectOutputColumn[] {
-        const cte = this.findCommonTable(source);
-        const columns = source.aliasExpression?.columns ?? cte?.aliasExpression.columns;
-        if (columns) {
-            return columns.map(column => ({
+        if (source.aliasExpression?.columns) {
+            return source.aliasExpression.columns.map(column => ({
                 name: column.name,
                 value: ColumnReference.fromName(sourceName ? [sourceName] : null, column.name),
                 sourceAlias: sourceName,
-                sourceName: cte?.getSourceAliasName() ?? null,
+                sourceName: null,
                 sourceColumnName: column.name
             }));
         }
 
+        const cte = this.findCommonTable(source);
         if (cte) {
             const innerCommonTables = this.commonTables.filter(item => item.getSourceAliasName() !== cte.getSourceAliasName());
-            const innerOutputs = this.collectCteQuery(cte.query, innerCommonTables);
+            const innerOutputs = this.collectCteQuery(cte, innerCommonTables);
             return this.qualifyOutputs(innerOutputs, sourceName, cte.getSourceAliasName());
         }
 
@@ -212,22 +220,17 @@ export class SelectOutputCollector {
         }));
     }
 
-    private collectCteQuery(query: CTEQuery, commonTables: CommonTable[]): RawSelectOutputColumn[] {
-        if (this.isSelectQuery(query)) {
+    private collectCteQuery(cte: CommonTable, commonTables: CommonTable[]): RawSelectOutputColumn[] {
+        const aliases = cte.aliasExpression.columns?.map(column => column.name);
+        if (cte.query instanceof SimpleSelectQuery) {
             const collector = new SelectOutputCollector(this.tableColumnResolver, commonTables, this.options);
-            return collector.collect(query).map(({ name, value, sourceAlias, sourceName, sourceColumnName }) => ({
-                name,
-                value,
-                sourceAlias,
-                sourceName,
-                sourceColumnName
-            }));
+            return collector.collectSimpleSelectQuery(cte.query, aliases);
         }
 
-        return this.collectReturningOutputs(query);
+        return this.collectReturningOutputs(cte.query, aliases);
     }
 
-    private collectReturningOutputs(query: CTEQuery): RawSelectOutputColumn[] {
+    private collectReturningOutputs(query: CTEQuery, aliases: string[] = []): RawSelectOutputColumn[] {
         if (!(query instanceof InsertQuery || query instanceof UpdateQuery || query instanceof DeleteQuery || query instanceof MergeQuery)) {
             return [];
         }
@@ -236,13 +239,13 @@ export class SelectOutputCollector {
             return [];
         }
 
-        return this.extractReturningOutputs(query.returningClause);
+        return this.extractReturningOutputs(query.returningClause, aliases);
     }
 
-    private extractReturningOutputs(clause: ReturningClause): RawSelectOutputColumn[] {
+    private extractReturningOutputs(clause: ReturningClause, aliases: string[]): RawSelectOutputColumn[] {
         const outputs: RawSelectOutputColumn[] = [];
         for (const item of clause.items) {
-            const name = item.identifier?.name ?? this.extractSelectItemName(item);
+            const name = aliases[outputs.length] ?? item.identifier?.name ?? this.extractSelectItemName(item);
             if (this.options.requireComplete && (!name || (item.value instanceof ColumnReference && item.value.isWildcard))) {
                 return [];
             }
@@ -359,9 +362,5 @@ export class SelectOutputCollector {
         }
 
         return null;
-    }
-
-    private isSelectQuery(query: CTEQuery): query is SelectQuery {
-        return "__selectQueryType" in query && (query as SelectQuery).__selectQueryType === "SelectQuery";
     }
 }

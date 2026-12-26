@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, test } from 'vitest';
-import { SelectQueryParser, SqlFormatter } from '../../src';
+import { SelectOutputCollector, SelectQueryParser, SelectValueCollector, SqlFormatter } from '../../src';
 
 describe('INSERT selection by output name', () => {
     // API output shape review: conversion keeps an InsertQuery model. Only the caller formats it for SQLite.
@@ -31,6 +31,8 @@ describe('INSERT selection by output name', () => {
     });
 
     test.each([
+        ['select 1 as n, 2 as N, 9 as answer order by answer', ['answer'], { answer: 9 }],
+        ['select 1 as n, 2 as n, 9 as answer order by answer', ['answer'], { answer: 9 }],
         ['select *, 10-x as "*" from src order by 1 limit 1', ['*'], { '*': 5 }],
         ['select *, 10-main.src.x as "*" from main.src order by 1 desc limit 1', ['*'], { '*': 4 }],
         ['select s.*, 10-s.x as "*" from main.src s where s.x > 5 order by 1 limit 1', ['*'], { '*': 4 }],
@@ -44,6 +46,7 @@ describe('INSERT selection by output name', () => {
         ['select x as n, 10-x as answer from src order by 1 limit 1', ['answer', 'n'], { answer: 5, n: 5 }],
         ['select s.*, 10-x as answer from src s order by 1 desc limit 1', ['answer'], { answer: 4 }],
         ['select s.*, 12-s.x as answer, 7 as n from src s order by 1 limit 1 offset 1', ['n', 'answer'], { n: 7, answer: 6 }],
+        ['select *, 10-src.x as answer, rowid as n from src order by 1 desc limit 1', ['n', 'answer'], { n: 2, answer: 4 }],
         ['select *, rowid as answer from src order by 1 desc limit 1', ['answer'], { answer: 2 }],
         ['with d(x) as (select 5 as "*") select 9 as "*", d.* from d', ['*'], { '*': 9 }],
         ['with d(x) as (select 5 as answer) select 9 as answer, d.* from d', ['answer'], { answer: 9 }],
@@ -62,6 +65,40 @@ describe('INSERT selection by output name', () => {
         } finally {
             db.close();
         }
+    });
+
+    test.each([
+        'with d(x) as (select 1 as a, 9 as answer) select d.* from d',
+        'with d(x) as (select 1, 9 as answer) select q.* from d q',
+        'with d(x) as (delete from src returning x as a, 9 as answer) select d.* from d',
+    ])('keeps trailing outputs after a partial CTE alias list in %s', sql => {
+        const query = SelectQueryParser.parse(sql);
+        for (const collector of [new SelectValueCollector(), new SelectOutputCollector(),
+            new SelectOutputCollector(null, null, { requireComplete: true })]) {
+            expect(collector.collect(query).map(item => item.name)).toEqual(['x', 'answer']);
+        }
+        expect(query.toInsertQuery({ target: 'dst', columns: ['answer'] }).insertClause.columns?.map(c => c.name))
+            .toEqual(['answer']);
+    });
+
+    test.each(['x', 'src.x'])('projects %s only once across an ordered wildcard', reference => {
+        const query = SelectQueryParser.parse(`select *, 10-${reference} as answer from src order by 1 limit 1`);
+        const insert = query.toInsertQuery({ target: 'dst', columns: ['answer'] });
+        expect(new SqlFormatter().format(insert).formattedSql).toBe(
+            'insert into "dst"("answer") select "insert_source"."answer" from (select 10 - ' +
+            (reference === 'x' ? '"x"' : '"src"."x"') + ' as "answer", * from "src" order by 2 limit 1) as "insert_source"');
+    });
+
+    test.each([
+        ['answer', 'select "x" as "answer" from "d" order by "answer"'],
+        ['2', 'select "insert_source"."answer" from (select "x" as "answer", 0 as "n" from "d" order by 2) as "insert_source"'],
+    ])('keeps writable CTEs at INSERT scope with ORDER BY %s', (key, expected) => {
+        const query = SelectQueryParser.parse(`with d as (delete from src where false returning x)
+            select x as answer, 0 as n from d order by ${key}`);
+        const insert = query.toInsertQuery({ target: 'dst', columns: ['answer'] });
+        expect(new SqlFormatter().format(insert).formattedSql).toBe(
+            'with "d" as (delete from "src" where false returning "x") insert into "dst"("answer") ' +
+            expected);
     });
 
     test.each([
