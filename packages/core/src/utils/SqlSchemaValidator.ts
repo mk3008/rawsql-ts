@@ -3,7 +3,8 @@ import { SqlComponent } from '../models/SqlComponent';
 import { TableColumnResolver } from '../transformers/TableColumnResolver';
 import { SelectQueryParser } from '../parsers/SelectQueryParser';
 import { SimpleSelectQuery } from '../models/SimpleSelectQuery';
-import { JoinUsingClause, TableSource } from '../models/Clause';
+import { BinarySelectQuery } from '../models/BinarySelectQuery';
+import { JoinUsingClause, SubQuerySource, TableSource } from '../models/Clause';
 import { ClauseScopedColumnReferenceCollector, ClauseScopedColumnReferenceInfo } from '../transformers/ClauseScopedColumnReferenceCollector';
 import { CTECollector } from '../transformers/CTECollector';
 import { TableSourceCollector } from '../transformers/TableSourceCollector';
@@ -123,7 +124,7 @@ export class SqlSchemaValidator {
 
             for (const columnName of tableSchema.columns.filter((column) =>
                 !resolvedColumns.includes(column) &&
-                (!unownedNames.has(column) || (column === '*' && stars?.qualifiedTables.has(tableSchema.name)))
+                (!unownedNames.has(column) || (column === '*' && stars?.ownedTables.has(tableSchema.name)))
             )) {
                 diagnostics.push({
                     code: 'COLUMN_NOT_DEFINED',
@@ -180,7 +181,7 @@ export class SqlSchemaValidator {
 function collectStarUsage(query: SimpleSelectQuery, hasStarOutput: boolean) {
     const clauses = new ClauseScopedColumnReferenceCollector().collect(query);
     const references: ClauseScopedColumnReferenceInfo[] = Object.values(clauses).flat();
-    const qualifiedTables = new Set<string>();
+    const ownedTables = new Set<string>();
     let wildcard = false;
     let unqualified = false;
     let aliasUse = false;
@@ -199,11 +200,33 @@ function collectStarUsage(query: SimpleSelectQuery, hasStarOutput: boolean) {
         } else if (!reference.isWildcard) {
             const source = query.fromClause?.getSources().find(item => item.getAliasName() === namespace);
             if (source?.datasource instanceof TableSource) {
-                qualifiedTables.add(source.datasource.getSourceName());
+                ownedTables.add(source.datasource.getSourceName());
             }
         }
     }
-    return { wildcard, unqualified, aliasUse, qualifiedTables };
+    // SchemaCollector consolidates physical columns across query bodies. Carry
+    // their proven owners across that boundary, but keep alias use local.
+    for (const source of query.fromClause?.getSources() ?? []) {
+        if (source.datasource instanceof SubQuerySource) {
+            collectDerivedStarOwners(source.datasource.query, ownedTables);
+        }
+    }
+    return { wildcard, unqualified, aliasUse, ownedTables };
+}
+
+function collectDerivedStarOwners(query: SqlComponent, owners: Set<string>): void {
+    if (query instanceof BinarySelectQuery) {
+        collectDerivedStarOwners(query.left, owners);
+        collectDerivedStarOwners(query.right, owners);
+    } else if (query instanceof SimpleSelectQuery) {
+        const hasStarOutput = query.selectClause.items.some(item => item.identifier?.name === '*');
+        const nested = collectStarUsage(query, hasStarOutput);
+        nested.ownedTables.forEach(table => owners.add(table));
+        const sources = query.fromClause?.getSources() ?? [];
+        if (nested.unqualified && sources.length === 1 && sources[0].datasource instanceof TableSource) {
+            owners.add(sources[0].datasource.getSourceName());
+        }
+    }
 }
 
 function classifyUnqualifiedColumns(

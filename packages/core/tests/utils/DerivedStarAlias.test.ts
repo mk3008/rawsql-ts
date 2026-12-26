@@ -1,0 +1,61 @@
+import { DatabaseSync } from 'node:sqlite';
+import { describe, expect, test } from 'vitest';
+import { SelectQueryParser, SqlSchemaValidator } from '../../src';
+
+describe('sort aliases across derived query scopes', () => {
+    test.each(['"*"', '"answer"'])('isolates an outer %s from physical columns', alias => {
+        for (const present of [false, true]) {
+            const db = new DatabaseSync(':memory:');
+            try {
+                db.exec(`create table t(id integer${present ? ', "*" text' : ''})`);
+                const schema = [{ name: 't', columns: present ? ['id', '*'] : ['id'] }];
+                for (const order of ['', ` order by ${alias}`]) {
+                    for (const inner of [
+                        'select t.id, t."*" from t',
+                        'select t.id, "*" from t',
+                        'select a.id, a.[*] from t as a',
+                        'select b.id from (select t.id, t."*" from t) as b',
+                        'select t.id, t."*" from t union all select t.id, 1 from t',
+                    ]) {
+                        const sql = `select x.id as ${alias} from (${inner}) x${order}`;
+                        if (present) expect(() => db.prepare(sql), sql).not.toThrow();
+                        else expect(() => db.prepare(sql), sql).toThrow(/no such column/);
+                        for (const input of [sql, SelectQueryParser.parse(sql)]) {
+                            const result = SqlSchemaValidator.analyze(input, schema);
+                            if (present) {
+                                expect(result, sql).toEqual({ valid: true, diagnostics: [] });
+                                expect(() => SqlSchemaValidator.validate(input, schema)).not.toThrow();
+                            } else {
+                                expect(result, sql).toMatchObject({
+                                    valid: false,
+                                    diagnostics: [{ code: 'COLUMN_NOT_DEFINED', tableName: 't', columnName: '*' }]
+                                });
+                                expect(() => SqlSchemaValidator.validate(input, schema)).toThrow("Table 't' contains undefined columns: *.");
+                            }
+                        }
+                    }
+                }
+            } finally {
+                db.close();
+            }
+        }
+    });
+
+    test('does not attribute an unqualified name across multiple inner sources', () => {
+        const sql = 'select x.id as "*" from (select t.id, "*" from t join u on t.id=u.id) x order by "*"';
+        const schema = [{ name: 't', columns: ['id'] }, { name: 'u', columns: ['id', '*'] }];
+        expect(SqlSchemaValidator.analyze(sql, schema)).toMatchObject({
+            valid: true, diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED' }]
+        });
+    });
+
+    test('keeps an unresolved wildcard separate from a missing column on an aliased joined source', () => {
+        const sql = 'select *, x.id as "*" from u join (select a.id, a."*" from t a) x on u.id=x.id order by "*"';
+        expect(SqlSchemaValidator.analyze(sql, () => ['id'])).toMatchObject({
+            valid: false, diagnostics: [
+                { code: 'COLUMN_REFERENCE_UNRESOLVED' },
+                { code: 'COLUMN_NOT_DEFINED', tableName: 't', columnName: '*' }
+            ]
+        });
+    });
+});
