@@ -82,3 +82,47 @@ describe('sort aliases across derived query scopes', () => {
         });
     });
 });
+
+describe('physical star owners in nested queries', () => {
+    test.each(['t', 'z'])('binds an inner reference to u as %s independently of the outer sort', alias => {
+        for (const present of [true, false]) {
+            const db = new DatabaseSync(':memory:');
+            try {
+                db.exec(`create table t(id integer); create table u(id integer${present ? ', "*" integer' : ''})`);
+                const schema = [{ name: 't', columns: ['id'] }, { name: 'u', columns: present ? ['id', '*'] : ['id'] }];
+                for (const order of ['', ' order by "*"']) {
+                    const inner = `select t.id from t where exists(select 1 from u as ${alias} where ${alias}."*" is null)`;
+                    const sql = `select x.id as "*" from (${inner}) x${order}`;
+                    if (present) expect(() => db.prepare(sql).all()).not.toThrow();
+                    else expect(() => db.prepare(sql).all()).toThrow(/no such column/);
+                    for (const input of [sql, SelectQueryParser.parse(sql)]) {
+                        const result = SqlSchemaValidator.analyze(input, schema);
+                        if (present) {
+                            expect(result).toEqual({ valid: true, diagnostics: [] });
+                            expect(() => SqlSchemaValidator.validate(input, schema)).not.toThrow();
+                        } else {
+                            expect(result).toMatchObject({
+                                valid: false,
+                                diagnostics: [{ code: 'COLUMN_NOT_DEFINED', tableName: 'u', columnName: '*' }]
+                            });
+                            expect(() => SqlSchemaValidator.validate(input, schema)).toThrow("Table 'u' contains undefined columns: *.");
+                        }
+                    }
+                }
+            } finally {
+                db.close();
+            }
+        }
+    });
+
+    test('keeps distinct physical owners when the same qualifier occurs at both levels', () => {
+        const sql = 'select t."*" from t where exists(select 1 from u as t where t."*" is null)';
+        expect(SqlSchemaValidator.analyze(sql, () => ['id'])).toMatchObject({
+            valid: false,
+            diagnostics: [
+                { code: 'COLUMN_NOT_DEFINED', tableName: 't', columnName: '*' },
+                { code: 'COLUMN_NOT_DEFINED', tableName: 'u', columnName: '*' }
+            ]
+        });
+    });
+});

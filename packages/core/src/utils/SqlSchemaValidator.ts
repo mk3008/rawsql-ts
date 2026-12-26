@@ -66,12 +66,13 @@ export class SqlSchemaValidator {
             }
             : tableResolver;
         const schemaAnalysis = new SchemaCollector(resolver).analyze(sqlComponent);
-        const tableSchemas = schemaAnalysis.schemas;
         const diagnostics: SqlSchemaValidationDiagnostic[] = [];
         const unresolvedColumnNames = [...new Set(schemaAnalysis.unresolvedColumns)];
 
-        const hasStar = unresolvedColumnNames.includes('*') || tableSchemas.some(table => table.columns.includes('*'));
-        const stars = hasStar && sqlComponent instanceof SimpleSelectQuery ? collectStarUsage(sqlComponent) : undefined;
+        // The flattened summary can omit an entire subquery source. It cannot
+        // tell us whether there is a named star or which table owns it.
+        const stars = sqlComponent instanceof SimpleSelectQuery ? collectStarUsage(sqlComponent) : undefined;
+        const tableSchemas = stars ? withStarOwners(schemaAnalysis.schemas, stars.ownedTables) : schemaAnalysis.schemas;
 
         if (unresolvedColumnNames.length > 0) {
             const resolution = classifyUnqualifiedColumns(sqlComponent, resolver, unresolvedColumnNames, stars);
@@ -107,7 +108,6 @@ export class SqlSchemaValidator {
 
         // Only proven source references can contradict a table definition.
         const unownedNames = new Set(unresolvedColumnNames);
-        if (stars?.nonPhysicalUse) unownedNames.add('*');
         for (const tableSchema of tableSchemas) {
             const resolvedColumns = resolver(tableSchema.name);
             if (resolvedColumns.length === 0) {
@@ -173,6 +173,20 @@ export class SqlSchemaValidator {
     }
 }
 
+// Replace only the named-star entries. A shadowing alias can put the name on
+// the wrong table in the summary, or omit the actual owner altogether.
+function withStarOwners(schemas: TableSchema[], owners: ReadonlySet<string>): TableSchema[] {
+    const remaining = new Set(owners);
+    const tables = schemas.map(table => {
+        const ownsStar = remaining.delete(table.name);
+        if (table.columns.includes('*') === ownsStar) return table;
+        const columns = ownsStar ? ['*', ...table.columns] : table.columns.filter(column => column !== '*');
+        return new TableSchema(table.name, columns);
+    });
+    for (const name of remaining) tables.push(new TableSchema(name, ['*']));
+    return tables;
+}
+
 // SchemaCollector combines tables across scopes. Resolve physical references
 // before combining them, but keep join classification local to the root.
 function collectStarUsage(query: SimpleSelectQuery) {
@@ -180,7 +194,7 @@ function collectStarUsage(query: SimpleSelectQuery) {
     const bindings = new Map<string, Map<string, string | null>>();
     let wildcard = false;
     let unqualified = false;
-    let nonPhysicalUse = false;
+    let named = false;
 
     for (const scope of new QueryScopeCollector().collect(query)) {
         const parent = scope.allowsOuterReferences && scope.parentSelector
@@ -196,7 +210,11 @@ function collectStarUsage(query: SimpleSelectQuery) {
             if (!alias) continue;
             const table = source.datasource instanceof TableSource ? source.datasource.getSourceName() : null;
             // A derived source or CTE also shadows a physical table of the same name.
-            visible.set(alias, table && !scope.visibleCteNames.includes(table) ? table : null);
+            const owner = table && !scope.visibleCteNames.includes(table) ? table : null;
+            visible.set(alias, owner);
+            if (!source.aliasExpression && source.datasource instanceof TableSource) {
+                visible.set(source.datasource.table.name, owner);
+            }
         }
 
         const hasAlias = scope.query.selectClause.items.some(item => item.identifier?.name === '*');
@@ -206,13 +224,15 @@ function collectStarUsage(query: SimpleSelectQuery) {
             if (column !== '*') continue;
             if (reference.isWildcard) {
                 if (!namespace && scope.kind === 'root') wildcard = true;
-            } else if (namespace) {
+                continue;
+            }
+            named = true;
+            if (namespace) {
                 const owner = visible.get(namespace);
                 if (owner) ownedTables.add(owner);
-                else if (owner === null) nonPhysicalUse = true;
             } else if (hasAlias && ['orderBy', 'groupBy', 'having', 'where', 'joinOn'].includes(clause)) {
                 // Alias visibility varies by dialect. This reference alone cannot prove ownership.
-                nonPhysicalUse = true;
+                continue;
             } else {
                 if (scope.kind === 'root') unqualified = true;
                 const alias = sources.length === 1 && !parent?.size ? sources[0].getAliasName() : null;
@@ -221,7 +241,7 @@ function collectStarUsage(query: SimpleSelectQuery) {
             }
         }
     }
-    return { wildcard, unqualified, nonPhysicalUse, ownedTables };
+    return named || wildcard ? { wildcard, unqualified, ownedTables } : undefined;
 }
 
 function classifyUnqualifiedColumns(

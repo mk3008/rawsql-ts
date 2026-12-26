@@ -33,3 +33,14 @@ test.each([
     valid: true, diagnostics: [],
   });
 });
+
+test.each(['', ' order by "*"'])('uses the inner physical table for a shadowing alias with sort %s', order => {
+  const sql = `select x.id as "*" from (select t.id from t where exists(select 1 from u as t where t."*" is null)) x${order}`;
+  const present = [{ sql: 'create table t(id integer); create table u(id integer, "*" integer);' }];
+  const missing = [{ sql: 'create table t(id integer); create table u(id integer);' }];
+  expect(validateSql({ sql, ddl: present })).toMatchObject({ valid: true, diagnostics: [] });
+  expect(validateSql({ sql, ddl: missing })).toMatchObject({
+    valid: false,
+    diagnostics: [{ code: 'COLUMN_NOT_DEFINED', tableName: 'u', columnName: '*', severity: 'error' }],
+  });
+});
