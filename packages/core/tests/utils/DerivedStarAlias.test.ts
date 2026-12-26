@@ -12,6 +12,9 @@ describe('sort aliases across derived query scopes', () => {
                 for (const order of ['', ` order by ${alias}`]) {
                     for (const inner of [
                         'select t.id, t."*" from t',
+                        'select t.id from t where exists (select 1 where t."*" is null)',
+                        'select a.id from t a where exists (select 1 where a."*" is null)',
+                        'select t.id from t where (select t."*") is null',
                         'select t.id, "*" from t',
                         'select a.id, a.[*] from t as a',
                         'select b.id from (select t.id, t."*" from t) as b',
@@ -38,6 +41,26 @@ describe('sort aliases across derived query scopes', () => {
             } finally {
                 db.close();
             }
+        }
+    });
+
+    test.each([
+        'select t.id,t.id as "*" from t order by "*"',
+        'select t.id from t where exists (select 1 from (select 1 as "*") t where t."*" is null)',
+    ])('respects inner aliases and shadowing in %s', inner => {
+        const db = new DatabaseSync(':memory:');
+        try {
+            db.exec('create table t(id integer)');
+            for (const outer of ['x.id', 'x.id as "*"']) {
+                const sql = `select ${outer} from (${inner}) x`;
+                expect(() => db.prepare(sql)).not.toThrow();
+                for (const input of [sql, SelectQueryParser.parse(sql)]) {
+                    expect(SqlSchemaValidator.analyze(input, () => ['id'])).toEqual({ valid: true, diagnostics: [] });
+                    expect(() => SqlSchemaValidator.validate(input, () => ['id'])).not.toThrow();
+                }
+            }
+        } finally {
+            db.close();
         }
     });
 
