@@ -1,5 +1,5 @@
 ---
-"rawsql-ts": patch
+"rawsql-ts": minor
 "@rawsql-ts/investigation-core": patch
 ---
 
