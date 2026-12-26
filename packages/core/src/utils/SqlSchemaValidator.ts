@@ -229,18 +229,38 @@ function countVisibleStars(columns: string[], aliases: string[], orderKnown = tr
     return renamed + columns.slice(aliases.length).filter(name => name === '*').length;
 }
 
+function hasMergedJoinKeys(query: SimpleSelectQuery): boolean {
+    return query.fromClause?.joins?.some(join =>
+        join.condition instanceof JoinUsingClause || join.joinType.value.toLowerCase().includes('natural')
+    ) ?? false;
+}
+
 // A derived source exposes its SELECT outputs. A partial alias list on a
 // wildcard input may hide a suffix from the collector, so do not infer absence
 // or uniqueness from that expansion.
 function derivedStarCount(
     source: SubQuerySource, aliases: string[], visibleCtes: string[], resolver: TableColumnResolver
 ): number | null {
+    let orderKnown = true;
+    // Follow only stars expanded into this output. A merged key can move to
+    // the front of a joined row, but not of an individual table's qualified star.
+    const expanded = new Set([source.query]);
     for (const { query } of new QueryScopeCollector().collect(source.query)) {
         if (!(query instanceof SimpleSelectQuery)) continue;
-        if (!query.selectClause.items.some(item => item.value instanceof ColumnReference && item.value.isWildcard)) continue;
-        if (query.fromClause?.getSources().some(input => input.aliasExpression?.columns?.length)) return null;
+        const stars = query.selectClause.items.map(item => item.value)
+            .filter((value): value is ColumnReference => value instanceof ColumnReference && value.isWildcard);
+        if (!stars.length) continue;
+        const inputs = query.fromClause?.getSources() ?? [];
+        if (inputs.some(input => input.aliasExpression?.columns?.length)) return null;
+        if (!expanded.has(query)) continue;
+        if (hasMergedJoinKeys(query) && stars.some(star => star.namespaces === null)) orderKnown = false;
+        for (const input of inputs) {
+            if (!(input.datasource instanceof SubQuerySource)) continue;
+            if (stars.some(star => star.namespaces === null || star.getNamespace() === input.getAliasName())) {
+                expanded.add(input.datasource.query);
+            }
+        }
     }
-    let orderKnown = true;
     const outputs = new SelectOutputCollector(name => {
         if (visibleCtes.includes(name)) return [];
         if (resolver.isColumnOrderKnown?.(name) === false) orderKnown = false;
@@ -370,9 +390,7 @@ function classifyUnqualifiedColumns(
         return { ambiguous: [], unresolved: columnNames };
     }
 
-    if ((sqlComponent.fromClause.joins ?? []).some((join) =>
-        join.condition instanceof JoinUsingClause || join.joinType.value.toLowerCase().includes('natural')
-    )) {
+    if (hasMergedJoinKeys(sqlComponent)) {
         return { ambiguous: [], unresolved: columnNames };
     }
 

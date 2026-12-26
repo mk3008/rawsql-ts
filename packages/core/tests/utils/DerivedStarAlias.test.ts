@@ -294,3 +294,37 @@ describe('named stars resolved against derived output columns', () => {
         }
     });
 });
+
+describe('positional derived aliases after joined wildcards', () => {
+    const schema = [{ name: 't', columns: ['*', 'id'] }, { name: 'u', columns: ['id'] }];
+
+    test.each([
+        'select * from t join u using(id)',
+        'select * from t natural join u',
+        'select * from (select * from t join u using(id)) nested',
+        'select nested.* from (select * from t join u using(id)) nested',
+    ])('leaves the merged key position unresolved for %s', inner => {
+        const sql = `select d."*" from (${inner}) d(k)`;
+        for (const input of [sql, SelectQueryParser.parse(sql)]) {
+            expect(SqlSchemaValidator.analyze(input, schema)).toMatchObject({
+                valid: true, diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED' }]
+            });
+        }
+    });
+
+    test.each([
+        'select t.* from t join u using(id)',
+        'select t."*", t.id from t join u using(id)',
+        'select * from t join u on t.id = u.id',
+        'select t.* from t where exists (select * from t join u using(id))',
+        'select t."*", t.id from (select * from t join u using(id)) t',
+        'select t.* from t join (select * from t join u using(id)) b on true',
+    ])('still detects a renamed first column for %s', inner => {
+        const sql = `select d."*" from (${inner}) d(k)`;
+        for (const input of [sql, SelectQueryParser.parse(sql)]) {
+            const result = SqlSchemaValidator.analyze(input, schema);
+            expect(result.valid).toBe(false);
+            expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'COLUMN_NOT_DEFINED', columnName: '*' }));
+        }
+    });
+});

@@ -101,3 +101,12 @@ test.each([
     },
   } })).toMatchObject({ valid: true, diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED', severity: 'warning' }] });
 });
+
+test('warns when a derived alias could rename either the USING key or the named star', () => {
+  const ddl = [{ sql: 'create table t("*" integer, id integer); create table u(id integer);' }];
+  const sql = 'select d."*" from (select * from t join u using(id)) d(k)';
+  expect(validateSql({ sql, ddl })).toMatchObject({
+    valid: true,
+    diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED', category: 'limitation', severity: 'warning' }],
+  });
+});
