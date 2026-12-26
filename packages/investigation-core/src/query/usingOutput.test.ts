@@ -1,0 +1,46 @@
+import { DatabaseSync } from 'node:sqlite';
+import { expect, test } from 'vitest';
+import { inspectQueryContract } from '../index';
+
+const ddl = [{ sql: 'create table t(id integer, "*" text); create table u(id integer);' }];
+const composite = [{ sql: `
+  create table a(label text, id integer, k text, "*" integer);
+  create table b(k text, other text, id integer, "*" integer);
+  create table c(id integer, extra text);` }];
+
+test.each([
+  ['select *, t."*" from t join u using(id)', ddl],
+  ['select *, t.id from t join u using(id)', ddl],
+  ['select *, t."*" from t join u on t.id = u.id', ddl],
+  ['select t.*, u.*, t.id, u.id from t join u using(id)', ddl],
+  ['select *, u.*, t.*, u.id from t left join u using(id)', ddl],
+  ['select *, a.id from a join b using(k, id)', composite],
+  ['select *, a."*" from a join b using("*")', composite],
+  ['select *, x.id from a x left join b y using(id, k) join c z using(id)', composite],
+  ['select *, u.id from t right join u using(id)', ddl],
+  ['select *, u.id from t full join u using(id)', ddl],
+  ['select *, x.id from (select * from t join u using(id)) x', ddl],
+  ['with x as (select * from t join u using(id)) select *, x.id from x', ddl],
+] as const)('matches SQLite result metadata for %s', (sql, definitions) => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(definitions[0].sql);
+    const expected = db.prepare(sql).columns().map(({ name }, i) => [name, i]);
+    const contract = inspectQueryContract({ sql, ddl: definitions });
+    expect(contract.diagnostics).toEqual([]);
+    expect(contract.outputColumns.map(column => [column.name, column.outputIndex])).toEqual(expected);
+  } finally {
+    db.close();
+  }
+});
+
+test.each([
+  'select t.id, *, t.id from t join unknown_table using(id)',
+  'select t.id, *, t.id from t join u using(missing)',
+  'select t.id, *, t.id from t join (select 1, id from u) x using(id)',
+])('stops before an unproven width in %s', sql => {
+  expect(inspectQueryContract({ sql, ddl })).toMatchObject({
+    diagnostics: [{ code: 'WILDCARD_OUTPUT_UNRESOLVED', severity: 'warning' }],
+    outputColumns: [{ name: 'id', outputIndex: 0 }],
+  });
+});

@@ -1,11 +1,11 @@
-import { CommonTable, CTEQuery, FromClause, JoinClause, ParenSource, ReturningClause, SelectItem, SourceExpression, SubQuerySource, TableSource } from "../models/Clause";
+import { CommonTable, CTEQuery, FromClause, JoinClause, JoinUsingClause, ParenSource, ReturningClause, SelectItem, SourceExpression, SubQuerySource, TableSource } from "../models/Clause";
 import { InsertQuery } from "../models/InsertQuery";
 import { DeleteQuery } from "../models/DeleteQuery";
 import { MergeQuery } from "../models/MergeQuery";
 import { SelectQuery, SimpleSelectQuery } from "../models/SelectQuery";
 import { SqlComponent } from "../models/SqlComponent";
 import { UpdateQuery } from "../models/UpdateQuery";
-import { ColumnReference, ValueComponent } from "../models/ValueComponent";
+import { ColumnReference, ValueComponent, ValueList } from "../models/ValueComponent";
 import { CTECollector } from "./CTECollector";
 import { TableColumnResolver } from "./TableColumnResolver";
 
@@ -126,11 +126,50 @@ export class SelectOutputCollector {
             for (const join of clause.joins) {
                 const columns = this.collectJoinClause(join);
                 if (this.options.requireComplete && columns.length === 0) return [];
-                outputs.push(...columns);
+                if (join.condition instanceof JoinUsingClause) {
+                    if (!this.appendUsingColumns(outputs, columns, join.condition, join.joinType.value)) return [];
+                } else {
+                    outputs.push(...columns);
+                }
             }
         }
 
         return outputs;
+    }
+
+    // Only an unqualified star expands the joined row. Qualified stars still
+    // expose all columns of the individual source, including its USING keys.
+    private appendUsingColumns(
+        left: RawSelectOutputColumn[],
+        right: RawSelectOutputColumn[],
+        using: JoinUsingClause,
+        joinType: string
+    ): boolean {
+        const keys = using.condition instanceof ValueList ? using.condition.values : [using.condition];
+        const merged = new Set<string>();
+        const type = joinType.toLowerCase();
+        for (const key of keys) {
+            if (!(key instanceof ColumnReference) || key.isWildcard || key.namespaces !== null) return false;
+            const name = key.column.name;
+            const matches = left.filter(column => column.name === name);
+            const incoming = right.filter(column => column.name === name);
+            if (matches.length !== 1 || incoming.length !== 1) {
+                if (this.options.requireComplete) return false;
+                continue;
+            }
+
+            // Keep the key in its original slot. In an outer join its value
+            // may come from the right or be coalesced across both sources.
+            const index = left.indexOf(matches[0]);
+            if (type.includes("full")) {
+                left[index] = this.createExplicitOutput(name, ColumnReference.fromName(null, name));
+            } else if (type.includes("right")) {
+                left[index] = incoming[0];
+            }
+            merged.add(name);
+        }
+        left.push(...right.filter(column => !merged.has(column.name)));
+        return true;
     }
 
     private collectJoinClause(clause: JoinClause): RawSelectOutputColumn[] {
