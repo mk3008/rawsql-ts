@@ -498,13 +498,8 @@ export class QueryBuilder {
         return normalized;
     }
 
-    private static collectSelectItems(selectQuery: SimpleSelectQuery) {
-        const collector = new SelectValueCollector();
-        return collector.collect(selectQuery);
-    }
-
-    private static collectSelectColumnNames(selectQuery: SimpleSelectQuery): string[] {
-        const items = QueryBuilder.collectSelectItems(selectQuery);
+    private static collectSelectColumnNames(selectQuery: SimpleSelectQuery, requireUnique: string[] = []): string[] {
+        const items = new SelectValueCollector(null, null, requireUnique.length > 0).collect(selectQuery);
         const names: string[] = [];
         for (const item of items) {
             if (!item.name || (item.value instanceof ColumnReference && item.value.isWildcard)) {
@@ -515,6 +510,8 @@ export class QueryBuilder {
             }
             if (!names.includes(item.name)) {
                 names.push(item.name);
+            } else if (requireUnique.includes(item.name)) {
+                throw new Error(`Column '${item.name}' is ambiguous in the select list.`);
             }
         }
         if (!names.length) {
@@ -533,9 +530,9 @@ export class QueryBuilder {
     }
 
     private static prepareInsertColumns(selectQuery: SimpleSelectQuery, optionColumns: string[] | null): string[] {
-        const selectColumns = QueryBuilder.collectSelectColumnNames(selectQuery);
-        if (optionColumns && optionColumns.length > 0) {
-            const normalized = QueryBuilder.normalizeColumnArray(optionColumns);
+        const normalized = optionColumns?.length ? QueryBuilder.normalizeColumnArray(optionColumns) : [];
+        const selectColumns = QueryBuilder.collectSelectColumnNames(selectQuery, normalized);
+        if (normalized.length > 0) {
             const uniqueNormalized = normalized.filter((name, idx) => normalized.indexOf(name) === idx);
             const missing = uniqueNormalized.filter(name => !selectColumns.includes(name));
             if (missing.length > 0) {
@@ -702,6 +699,10 @@ export class QueryBuilder {
     }
 
     private static getSelectItemName(item: SelectItem): string | null {
+        // A wildcard expands to a projection. It can never stand in for a named output.
+        if (item.value instanceof ColumnReference && item.value.isWildcard) {
+            return null;
+        }
         if (item.identifier) {
             return item.identifier.name;
         }
