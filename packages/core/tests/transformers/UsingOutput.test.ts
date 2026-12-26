@@ -33,3 +33,17 @@ test('does not infer a complete joined row through NATURAL JOIN', () => {
     const query = SelectQueryParser.parse('select *,t.id from t join u using(id) natural join v');
     expect(new SelectOutputCollector(resolver, null, { requireComplete: true }).collect(query)).toEqual([]);
 });
+
+test.each([
+    ['1, t.*', 'skip,id,x'],
+    ['t.*, 1', 'id,x,skip'],
+    ['1, t.*, 2', 'skip,id,x,last'],
+])('applies CTE aliases at expanded positions for %s', (projection, names) => {
+    const query = SelectQueryParser.parse(`with q(${names}) as (select ${projection} from t) select q.* from q`);
+    for (const requireComplete of [false, true]) {
+        // API output shape review: each output retains its public name, position and CTE reference.
+        const columns = new SelectOutputCollector(() => ['id', 'x'], null, { requireComplete }).collect(query);
+        expect(columns.map(c => [c.name, c.outputIndex, c.sourceAlias, c.sourceColumnName]))
+            .toEqual(names.split(',').map((name, i) => [name, i, 'q', name]));
+    }
+});

@@ -21,6 +21,8 @@ test.each([
   ['select *, a.id from a join b using(id)', composite, true],
   ['select a.*, b.*, a.id from a join b using(k, id)', composite],
   ['select *, b.id from b join a using(k)', composite],
+  ['with q(skip,id,x) as (select 1,t.* from t) select *,u.id from u join q using(id)', ddl],
+  ['with q(id,x,last) as (select t.*,1 from t) select *,u.id from q join u using(id)', ddl],
   ['with q(n,id) as (select id,1 as x from t) select *,u.id from u join q using(id)', simple],
   ['with q(n,id) as (select id,1 from t) select *,u.id from u join q using(id)', simple],
   ['select t.*, u.*, v.*, t.id from t join u using(id) natural join v', simple],
