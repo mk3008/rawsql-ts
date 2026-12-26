@@ -3,6 +3,7 @@ import { SqlComponent } from '../models/SqlComponent';
 import { TableColumnResolver } from '../transformers/TableColumnResolver';
 import { SelectQueryParser } from '../parsers/SelectQueryParser';
 import { SimpleSelectQuery } from '../models/SimpleSelectQuery';
+import { QueryScopeCollector, queryScopeSelectorKey } from '../transformers/QueryScopeCollector';
 import { JoinUsingClause, TableSource } from '../models/Clause';
 import { ClauseScopedColumnReferenceCollector, ClauseScopedColumnReferenceInfo } from '../transformers/ClauseScopedColumnReferenceCollector';
 import { CTECollector } from '../transformers/CTECollector';
@@ -65,15 +66,13 @@ export class SqlSchemaValidator {
             }
             : tableResolver;
         const schemaAnalysis = new SchemaCollector(resolver).analyze(sqlComponent);
-        const tableSchemas = schemaAnalysis.schemas;
         const diagnostics: SqlSchemaValidationDiagnostic[] = [];
         const unresolvedColumnNames = [...new Set(schemaAnalysis.unresolvedColumns)];
 
-        const hasStarOutput = sqlComponent instanceof SimpleSelectQuery &&
-            sqlComponent.selectClause.items.some(item => item.identifier?.name === '*');
-        const stars = sqlComponent instanceof SimpleSelectQuery && (unresolvedColumnNames.includes('*') || hasStarOutput)
-            ? collectStarUsage(sqlComponent, hasStarOutput)
-            : undefined;
+        // The flattened summary can omit an entire subquery source. It cannot
+        // tell us whether there is a named star or which table owns it.
+        const stars = sqlComponent instanceof SimpleSelectQuery ? collectStarUsage(sqlComponent, resolver) : undefined;
+        const tableSchemas = stars ? withStarOwners(schemaAnalysis.schemas, stars.ownedTables) : schemaAnalysis.schemas;
 
         if (unresolvedColumnNames.length > 0) {
             const resolution = classifyUnqualifiedColumns(sqlComponent, resolver, unresolvedColumnNames, stars);
@@ -107,9 +106,16 @@ export class SqlSchemaValidator {
             });
         }
 
+        if (stars?.possibleOuterFallback) {
+            diagnostics.push({
+                code: 'COLUMN_REFERENCE_UNRESOLVED',
+                columnNames: ['*'],
+                message: 'Only an outer source with the same qualifier defines "*". Resolution depends on the SQL dialect.',
+            });
+        }
+
         // Only proven source references can contradict a table definition.
         const unownedNames = new Set(unresolvedColumnNames);
-        if (stars?.aliasUse && !stars.unqualified) unownedNames.add('*');
         for (const tableSchema of tableSchemas) {
             const resolvedColumns = resolver(tableSchema.name);
             if (resolvedColumns.length === 0) {
@@ -123,7 +129,7 @@ export class SqlSchemaValidator {
 
             for (const columnName of tableSchema.columns.filter((column) =>
                 !resolvedColumns.includes(column) &&
-                (!unownedNames.has(column) || (column === '*' && stars?.qualifiedTables.has(tableSchema.name)))
+                (!unownedNames.has(column) || (column === '*' && stars?.ownedTables.has(tableSchema.name)))
             )) {
                 diagnostics.push({
                     code: 'COLUMN_NOT_DEFINED',
@@ -175,35 +181,86 @@ export class SqlSchemaValidator {
     }
 }
 
-// Schema summaries collapse both kinds of star to the same string. Only
-// references owned by this query can affect its join diagnostics.
-function collectStarUsage(query: SimpleSelectQuery, hasStarOutput: boolean) {
-    const clauses = new ClauseScopedColumnReferenceCollector().collect(query);
-    const references: ClauseScopedColumnReferenceInfo[] = Object.values(clauses).flat();
-    const qualifiedTables = new Set<string>();
+// Replace only the named-star entries. A shadowing alias can put the name on
+// the wrong table in the summary, or omit the actual owner altogether.
+function withStarOwners(schemas: TableSchema[], owners: ReadonlySet<string>): TableSchema[] {
+    const remaining = new Set(owners);
+    const tables = schemas.map(table => {
+        const ownsStar = remaining.delete(table.name);
+        if (table.columns.includes('*') === ownsStar) return table;
+        const columns = ownsStar ? ['*', ...table.columns] : table.columns.filter(column => column !== '*');
+        return new TableSchema(table.name, columns);
+    });
+    for (const name of remaining) tables.push(new TableSchema(name, ['*']));
+    return tables;
+}
+
+// SchemaCollector combines tables across scopes. Resolve physical references
+// before combining them, but keep join classification local to the root.
+function collectStarUsage(query: SimpleSelectQuery, resolver: TableColumnResolver) {
+    const ownedTables = new Set<string>();
+    // Keep same-name bindings nearest first, only across correlation boundaries.
+    const bindings = new Map<string, Map<string, (string | null)[]>>();
+    let possibleOuterFallback = false;
     let wildcard = false;
     let unqualified = false;
-    let aliasUse = false;
-    for (const { clause, column, namespace, reference } of references) {
-        if (column !== '*') continue;
-        if (!namespace) {
-            if (reference.isWildcard) {
-                wildcard = true;
-            } else if (hasStarOutput && ['orderBy', 'groupBy', 'having', 'where', 'joinOn'].includes(clause)) {
-                // Alias visibility varies by dialect. This occurrence alone
-                // cannot establish that an input column is required.
-                aliasUse = true;
-            } else {
-                unqualified = true;
+    let named = false;
+
+    for (const scope of new QueryScopeCollector().collect(query)) {
+        const parent = scope.allowsOuterReferences && scope.parentSelector
+            ? bindings.get(queryScopeSelectorKey(scope.parentSelector))
+            : undefined;
+        const visible = new Map(parent);
+        bindings.set(queryScopeSelectorKey(scope.selector), visible);
+        if (!(scope.query instanceof SimpleSelectQuery)) continue;
+
+        const sources = scope.query.fromClause?.getSources() ?? [];
+        for (const source of sources) {
+            const alias = source.getAliasName();
+            if (!alias) continue;
+            const table = source.datasource instanceof TableSource ? source.datasource.getSourceName() : null;
+            // A derived source or CTE also shadows a physical table of the same name.
+            const owner = table && !scope.visibleCteNames.includes(table) ? table : null;
+            visible.set(alias, [owner, ...(parent?.get(alias) ?? [])]);
+            if (!source.aliasExpression && source.datasource instanceof TableSource && source.datasource.table.name !== alias) {
+                const name = source.datasource.table.name;
+                visible.set(name, [owner, ...(parent?.get(name) ?? [])]);
             }
-        } else if (!reference.isWildcard) {
-            const source = query.fromClause?.getSources().find(item => item.getAliasName() === namespace);
-            if (source?.datasource instanceof TableSource) {
-                qualifiedTables.add(source.datasource.getSourceName());
+        }
+
+        const hasAlias = scope.query.selectClause.items.some(item => item.identifier?.name === '*');
+        const clauses = new ClauseScopedColumnReferenceCollector().collect(scope.query);
+        const references: ClauseScopedColumnReferenceInfo[] = Object.values(clauses).flat();
+        for (const { clause, column, namespace, reference } of references) {
+            if (column !== '*') continue;
+            if (reference.isWildcard) {
+                if (!namespace && scope.kind === 'root') wildcard = true;
+                continue;
+            }
+            named = true;
+            if (namespace) {
+                const [owner, ...outer] = visible.get(namespace) ?? [];
+                if (!owner) continue;
+                // Engines disagree about fallback when a local qualifier matches
+                // but only the shadowed outer table has the requested column.
+                const local = outer.length ? resolver(owner) : undefined;
+                if (local?.length && !local.includes('*') && outer.some(table => table && resolver(table).includes('*'))) {
+                    possibleOuterFallback = true;
+                    continue;
+                }
+                ownedTables.add(owner);
+            } else if (hasAlias && ['orderBy', 'groupBy', 'having', 'where', 'joinOn'].includes(clause)) {
+                // Alias visibility varies by dialect. This reference alone cannot prove ownership.
+                continue;
+            } else {
+                if (scope.kind === 'root') unqualified = true;
+                const alias = sources.length === 1 && !parent?.size ? sources[0].getAliasName() : null;
+                const owner = alias && visible.get(alias)?.[0];
+                if (owner) ownedTables.add(owner);
             }
         }
     }
-    return { wildcard, unqualified, aliasUse, qualifiedTables };
+    return named || wildcard ? { wildcard, unqualified, ownedTables, possibleOuterFallback } : undefined;
 }
 
 function classifyUnqualifiedColumns(
