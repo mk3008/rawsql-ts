@@ -1,11 +1,11 @@
-import { CommonTable, CTEQuery, FromClause, JoinClause, ParenSource, ReturningClause, SelectItem, SourceExpression, SubQuerySource, TableSource } from "../models/Clause";
+import { CommonTable, CTEQuery, FromClause, JoinClause, JoinUsingClause, ParenSource, ReturningClause, SelectItem, SourceExpression, SubQuerySource, TableSource } from "../models/Clause";
 import { InsertQuery } from "../models/InsertQuery";
 import { DeleteQuery } from "../models/DeleteQuery";
 import { MergeQuery } from "../models/MergeQuery";
 import { SelectQuery, SimpleSelectQuery } from "../models/SelectQuery";
 import { SqlComponent } from "../models/SqlComponent";
 import { UpdateQuery } from "../models/UpdateQuery";
-import { ColumnReference, ValueComponent } from "../models/ValueComponent";
+import { ColumnReference, FunctionCall, ValueComponent, ValueList } from "../models/ValueComponent";
 import { CTECollector } from "./CTECollector";
 import { TableColumnResolver } from "./TableColumnResolver";
 
@@ -35,7 +35,11 @@ export class SelectOutputCollector {
     constructor(
         private tableColumnResolver: TableColumnResolver | null = null,
         initialCommonTables: CommonTable[] | null = null,
-        private readonly options: { requireComplete?: boolean } = {}
+        private readonly options: {
+            requireComplete?: boolean;
+            /** Signals when moving USING keys to the front would change the reported order. */
+            onUsingOrderDifference?: () => void;
+        } = {}
     ) {
         this.commonTables = initialCommonTables ?? [];
     }
@@ -64,7 +68,7 @@ export class SelectOutputCollector {
         return [];
     }
 
-    private collectSimpleSelectQuery(query: SimpleSelectQuery): RawSelectOutputColumn[] {
+    private collectSimpleSelectQuery(query: SimpleSelectQuery, aliases: string[] = []): RawSelectOutputColumn[] {
         const previousCommonTables = this.commonTables;
         if (this.commonTables.length === 0) {
             this.commonTables = this.commonTableCollector.collect(query);
@@ -73,11 +77,20 @@ export class SelectOutputCollector {
         try {
             const outputs: RawSelectOutputColumn[] = [];
             for (const item of query.selectClause.items) {
+                // Apply CTE aliases to actual slots before unnamed scalars can be omitted.
+                const alias = aliases[outputs.length];
+                if (alias && !(item.value instanceof ColumnReference && item.value.isWildcard)) {
+                    outputs.push(this.createExplicitOutput(alias, item.value, query.fromClause));
+                    continue;
+                }
                 const columns = this.collectSelectItem(item, query.fromClause);
-                if (this.options.requireComplete && columns.length === 0) return [];
-                outputs.push(...columns);
+                if ((alias || this.options.requireComplete) && columns.length === 0) return [];
+                for (const column of columns) {
+                    column.name = aliases[outputs.length] ?? column.name;
+                    outputs.push(column);
+                }
             }
-            return outputs;
+            return this.options.requireComplete && aliases.length > outputs.length ? [] : outputs;
         } finally {
             this.commonTables = previousCommonTables;
         }
@@ -124,13 +137,59 @@ export class SelectOutputCollector {
         if (clause.joins && joinCascade) {
             if (this.options.requireComplete && outputs.length === 0) return [];
             for (const join of clause.joins) {
+                // NATURAL joins can merge additional columns without a USING list.
+                if (this.options.requireComplete && join.joinType.value.toLowerCase().includes("natural")) return [];
                 const columns = this.collectJoinClause(join);
                 if (this.options.requireComplete && columns.length === 0) return [];
-                outputs.push(...columns);
+                if (join.condition instanceof JoinUsingClause) {
+                    if (!this.appendUsingColumns(outputs, columns, join.condition, join.joinType.value)) return [];
+                } else {
+                    outputs.push(...columns);
+                }
             }
         }
 
         return outputs;
+    }
+
+    // Only an unqualified star expands the joined row. Qualified stars still
+    // expose all columns of the individual source, including its USING keys.
+    private appendUsingColumns(
+        left: RawSelectOutputColumn[],
+        right: RawSelectOutputColumn[],
+        using: JoinUsingClause,
+        joinType: string
+    ): boolean {
+        const keys = using.condition instanceof ValueList ? using.condition.values : [using.condition];
+        const merged = new Set<string>();
+        const type = joinType.toLowerCase();
+        let orderDiffers = false;
+        for (const key of keys) {
+            if (!(key instanceof ColumnReference) || key.isWildcard || key.namespaces !== null) return false;
+            const name = key.column.name;
+            const matches = left.filter(column => column.name === name);
+            const incoming = right.filter(column => column.name === name);
+            if (matches.length !== 1 || incoming.length !== 1) {
+                if (this.options.requireComplete) return false;
+                continue;
+            }
+
+            // Keep the key in its original slot. In an outer join its value
+            // may come from the right or be coalesced across both sources.
+            const index = left.indexOf(matches[0]);
+            if (index !== merged.size) orderDiffers = true;
+            if (type.includes("full")) {
+                // Keep both inputs in the expression, including a previously merged key.
+                const inputs = new ValueList([matches[0].value, incoming[0].value]);
+                left[index] = this.createExplicitOutput(name, new FunctionCall(null, "coalesce", inputs, null));
+            } else if (type.includes("right")) {
+                left[index] = incoming[0];
+            }
+            merged.add(name);
+        }
+        if (orderDiffers) this.options.onUsingOrderDifference?.();
+        left.push(...right.filter(column => !merged.has(column.name)));
+        return true;
     }
 
     private collectJoinClause(clause: JoinClause): RawSelectOutputColumn[] {
@@ -155,7 +214,7 @@ export class SelectOutputCollector {
         const cte = this.findCommonTable(source);
         if (cte) {
             const innerCommonTables = this.commonTables.filter(item => item.getSourceAliasName() !== cte.getSourceAliasName());
-            const innerOutputs = this.collectCteQuery(cte.query, innerCommonTables);
+            const innerOutputs = this.collectCteQuery(cte, innerCommonTables);
             return this.qualifyOutputs(innerOutputs, sourceName, cte.getSourceAliasName());
         }
 
@@ -211,22 +270,17 @@ export class SelectOutputCollector {
         }));
     }
 
-    private collectCteQuery(query: CTEQuery, commonTables: CommonTable[]): RawSelectOutputColumn[] {
-        if (this.isSelectQuery(query)) {
+    private collectCteQuery(cte: CommonTable, commonTables: CommonTable[]): RawSelectOutputColumn[] {
+        const aliases = cte.aliasExpression.columns?.map(column => column.name);
+        if (cte.query instanceof SimpleSelectQuery) {
             const collector = new SelectOutputCollector(this.tableColumnResolver, commonTables, this.options);
-            return collector.collect(query).map(({ name, value, sourceAlias, sourceName, sourceColumnName }) => ({
-                name,
-                value,
-                sourceAlias,
-                sourceName,
-                sourceColumnName
-            }));
+            return collector.collectSimpleSelectQuery(cte.query, aliases);
         }
 
-        return this.collectReturningOutputs(query);
+        return this.collectReturningOutputs(cte.query, aliases);
     }
 
-    private collectReturningOutputs(query: CTEQuery): RawSelectOutputColumn[] {
+    private collectReturningOutputs(query: CTEQuery, aliases: string[] = []): RawSelectOutputColumn[] {
         if (!(query instanceof InsertQuery || query instanceof UpdateQuery || query instanceof DeleteQuery || query instanceof MergeQuery)) {
             return [];
         }
@@ -235,13 +289,13 @@ export class SelectOutputCollector {
             return [];
         }
 
-        return this.extractReturningOutputs(query.returningClause);
+        return this.extractReturningOutputs(query.returningClause, aliases);
     }
 
-    private extractReturningOutputs(clause: ReturningClause): RawSelectOutputColumn[] {
+    private extractReturningOutputs(clause: ReturningClause, aliases: string[]): RawSelectOutputColumn[] {
         const outputs: RawSelectOutputColumn[] = [];
         for (const item of clause.items) {
-            const name = item.identifier?.name ?? this.extractSelectItemName(item);
+            const name = aliases[outputs.length] ?? item.identifier?.name ?? this.extractSelectItemName(item);
             if (this.options.requireComplete && (!name || (item.value instanceof ColumnReference && item.value.isWildcard))) {
                 return [];
             }
@@ -358,9 +412,5 @@ export class SelectOutputCollector {
         }
 
         return null;
-    }
-
-    private isSelectQuery(query: CTEQuery): query is SelectQuery {
-        return "__selectQueryType" in query && (query as SelectQuery).__selectQueryType === "SelectQuery";
     }
 }

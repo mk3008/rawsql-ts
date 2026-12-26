@@ -155,7 +155,11 @@ function collectOutputColumns(
   if (hasWildcard) {
     // Stop at the first unknown width. Later columns have no proven output index.
     const outputs: QueryContractOutputColumnV1[] = [];
-    const collector = new SelectOutputCollector(resolver, null, { requireComplete: true });
+    let orderVaries = false;
+    const collector = new SelectOutputCollector(resolver, null, {
+      requireComplete: true,
+      onUsingOrderDifference: () => { orderVaries = true; },
+    });
     for (const item of query.selectClause.items) {
       // An unnamed scalar has a known width even without a portable name.
       if (!item.identifier && !(item.value instanceof ColumnReference)) {
@@ -171,7 +175,7 @@ function collectOutputColumns(
       if (columns.length === 0) {
         diagnostics.push({
           code: 'WILDCARD_OUTPUT_UNRESOLVED',
-          message: 'Wildcard output columns require complete DDL or named source projections.',
+          message: 'Wildcard output requires known source columns and a supported join shape.',
           severity: 'warning',
         });
         break;
@@ -179,6 +183,13 @@ function collectOutputColumns(
       for (const column of columns) {
         outputs.push(outputContract(query, { ...column, outputIndex: outputs.length }, schemaFacts));
       }
+    }
+    if (orderVaries) {
+      diagnostics.push({
+        code: 'USING_OUTPUT_ORDER_DIALECT_DEPENDENT',
+        message: 'Reported USING keys retain their left-side positions. Engines that place keys first can return a different order.',
+        severity: 'warning',
+      });
     }
     return outputs;
   }
