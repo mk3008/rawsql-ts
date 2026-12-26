@@ -115,6 +115,28 @@ describe('physical star owners in nested queries', () => {
         }
     });
 
+    test.each(['', ' order by "*"'])('reports a possible outer fallback only for a shadowed qualifier with sort %s', order => {
+        const sql = `select x.id as "*" from (select t.id from t where exists(select 1 from u as t where t."*" is null)) x${order}`;
+        const db = new DatabaseSync(':memory:');
+        try {
+            db.exec('create table t(id integer, "*" integer); create table u(id integer)');
+            expect(() => db.prepare(sql).all()).not.toThrow();
+            const schema = [{ name: 't', columns: ['id', '*'] }, { name: 'u', columns: ['id'] }];
+            for (const input of [sql, SelectQueryParser.parse(sql)]) {
+                expect(SqlSchemaValidator.analyze(input, schema)).toMatchObject({
+                    valid: true, diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED', columnNames: ['*'] }]
+                });
+                expect(SqlSchemaValidator.analyze(input, () => ['id', '*'])).toEqual({ valid: true, diagnostics: [] });
+            }
+            const distinct = sql.replace('u as t where t.', 'u as z where z.');
+            expect(SqlSchemaValidator.analyze(distinct, schema)).toMatchObject({
+                valid: false, diagnostics: [{ code: 'COLUMN_NOT_DEFINED', tableName: 'u', columnName: '*' }]
+            });
+        } finally {
+            db.close();
+        }
+    });
+
     test('keeps distinct physical owners when the same qualifier occurs at both levels', () => {
         const sql = 'select t."*" from t where exists(select 1 from u as t where t."*" is null)';
         expect(SqlSchemaValidator.analyze(sql, () => ['id'])).toMatchObject({

@@ -44,3 +44,12 @@ test.each(['', ' order by "*"'])('uses the inner physical table for a shadowing 
     diagnostics: [{ code: 'COLUMN_NOT_DEFINED', tableName: 'u', columnName: '*', severity: 'error' }],
   });
 });
+
+test.each(['', ' order by "*"'])('warns when only the shadowed outer table has the column with sort %s', order => {
+  const sql = `select x.id as "*" from (select t.id from t where exists(select 1 from u as t where t."*" is null)) x${order}`;
+  const ddl = [{ sql: 'create table t(id integer, "*" integer); create table u(id integer);' }];
+  expect(validateSql({ sql, ddl })).toMatchObject({
+    valid: true,
+    diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED', category: 'limitation', severity: 'warning', columnNames: ['*'] }],
+  });
+});
