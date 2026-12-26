@@ -234,6 +234,10 @@ export class QueryBuilder {
         const options = QueryBuilder.normalizeInsertOptions(targetOrOptions, explicitColumns);
         // Determine the final column order either from user-provided options or by inferring from the select list.
         const columnNames = QueryBuilder.prepareInsertColumns(selectQuery, options.columns ?? null);
+        if (options.columns?.length) {
+            selectQuery = QueryBuilder.projectInsertColumns(selectQuery, columnNames);
+        }
+        QueryBuilder.ensureSelectClauseSize(selectQuery, columnNames.length);
 
         const sourceExpr = SourceExpressionParser.parse(options.target);
         return new InsertQuery({
@@ -538,12 +542,30 @@ export class QueryBuilder {
             if (missing.length > 0) {
                 throw new Error(`Columns specified in conversion options were not found in selectQuery select list: [${missing.join(', ')}].`);
             }
-            QueryBuilder.rebuildSelectClause(selectQuery, uniqueNormalized);
-            QueryBuilder.ensureSelectClauseSize(selectQuery, uniqueNormalized.length);
             return uniqueNormalized;
         }
-        QueryBuilder.ensureSelectClauseSize(selectQuery, selectColumns.length);
         return selectColumns;
+    }
+
+    private static projectInsertColumns(query: SimpleSelectQuery, columns: string[]): SimpleSelectQuery {
+        const names = query.selectClause.items.map(item => QueryBuilder.getSelectItemName(item));
+        if (names.length === columns.length && columns.every((name, index) => name === names[index])) {
+            return query;
+        }
+
+        // Keep ordinals and aliases bound to the original SELECT. A resolved wildcard
+        // output also needs a named reference because it has no individual SelectItem.
+        if (query.orderByClause || columns.some(name => !names.includes(name))) {
+            const alias = 'insert_source';
+            const items = columns.map(name => new SelectItem(ColumnReference.fromName(alias, name)));
+            return new SimpleSelectQuery({
+                selectClause: new SelectClause(items),
+                fromClause: new FromClause(new SourceExpression(new SubQuerySource(query), new SourceAliasExpression(alias, null)), null)
+            });
+        }
+
+        QueryBuilder.rebuildSelectClause(query, columns);
+        return query;
     }
 
     private static prepareUpdateColumns(selectQuery: SimpleSelectQuery, primaryKeys: string[], explicitColumns: string[] | null): string[] {

@@ -210,6 +210,11 @@ export class SelectValueCollector implements SqlComponentVisitor<void> {
             : null;
 
         if (commonTable) {
+            // A declared column list defines the names visible outside the CTE.
+            const columns = source.aliasExpression?.columns ?? commonTable.aliasExpression.columns;
+            if (columns) {
+                return columns.map(({ name }) => ({ name, value: ColumnReference.fromName(sourceName, name) }));
+            }
             // Exclude this CTE from consideration to prevent self-reference.
             const innerCommonTables = this.commonTables.filter(item => item.aliasExpression.table.name !== commonTable.aliasExpression.table.name);
             return this.collectValuesFromCteQuery(commonTable.query, innerCommonTables)
