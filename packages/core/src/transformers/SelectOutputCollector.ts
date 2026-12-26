@@ -35,7 +35,11 @@ export class SelectOutputCollector {
     constructor(
         private tableColumnResolver: TableColumnResolver | null = null,
         initialCommonTables: CommonTable[] | null = null,
-        private readonly options: { requireComplete?: boolean } = {}
+        private readonly options: {
+            requireComplete?: boolean;
+            /** Signals when moving USING keys to the front would change the reported order. */
+            onUsingOrderDifference?: () => void;
+        } = {}
     ) {
         this.commonTables = initialCommonTables ?? [];
     }
@@ -124,6 +128,8 @@ export class SelectOutputCollector {
         if (clause.joins && joinCascade) {
             if (this.options.requireComplete && outputs.length === 0) return [];
             for (const join of clause.joins) {
+                // NATURAL joins can merge additional columns without a USING list.
+                if (this.options.requireComplete && join.joinType.value.toLowerCase().includes("natural")) return [];
                 const columns = this.collectJoinClause(join);
                 if (this.options.requireComplete && columns.length === 0) return [];
                 if (join.condition instanceof JoinUsingClause) {
@@ -148,6 +154,7 @@ export class SelectOutputCollector {
         const keys = using.condition instanceof ValueList ? using.condition.values : [using.condition];
         const merged = new Set<string>();
         const type = joinType.toLowerCase();
+        let orderDiffers = false;
         for (const key of keys) {
             if (!(key instanceof ColumnReference) || key.isWildcard || key.namespaces !== null) return false;
             const name = key.column.name;
@@ -161,6 +168,7 @@ export class SelectOutputCollector {
             // Keep the key in its original slot. In an outer join its value
             // may come from the right or be coalesced across both sources.
             const index = left.indexOf(matches[0]);
+            if (index !== merged.size) orderDiffers = true;
             if (type.includes("full")) {
                 left[index] = this.createExplicitOutput(name, ColumnReference.fromName(null, name));
             } else if (type.includes("right")) {
@@ -168,6 +176,7 @@ export class SelectOutputCollector {
             }
             merged.add(name);
         }
+        if (orderDiffers) this.options.onUsingOrderDifference?.();
         left.push(...right.filter(column => !merged.has(column.name)));
         return true;
     }
@@ -193,8 +202,23 @@ export class SelectOutputCollector {
 
         const cte = this.findCommonTable(source);
         if (cte) {
+            // A CTE column list names outputs by position, including unnamed scalars.
+            const names = cte.aliasExpression.columns;
+            if (names && cte.query instanceof SimpleSelectQuery) {
+                const items = cte.query.selectClause.items;
+                if (items.length === names.length && !items.some(item => item.value instanceof ColumnReference && item.value.isWildcard)) {
+                    const outputs = names.map((column, index) => this.createExplicitOutput(column.name, items[index].value));
+                    return this.qualifyOutputs(outputs, sourceName, cte.getSourceAliasName());
+                }
+            }
             const innerCommonTables = this.commonTables.filter(item => item.getSourceAliasName() !== cte.getSourceAliasName());
             const innerOutputs = this.collectCteQuery(cte.query, innerCommonTables);
+            if (names) {
+                if (this.options.requireComplete && names.length > innerOutputs.length) return [];
+                for (const [index, column] of names.entries()) {
+                    if (innerOutputs[index]) innerOutputs[index].name = column.name;
+                }
+            }
             return this.qualifyOutputs(innerOutputs, sourceName, cte.getSourceAliasName());
         }
 
