@@ -5,7 +5,7 @@ import { MergeQuery } from "../models/MergeQuery";
 import { SelectQuery, SimpleSelectQuery } from "../models/SelectQuery";
 import { SqlComponent } from "../models/SqlComponent";
 import { UpdateQuery } from "../models/UpdateQuery";
-import { ColumnReference, ValueComponent, ValueList } from "../models/ValueComponent";
+import { ColumnReference, FunctionCall, ValueComponent, ValueList } from "../models/ValueComponent";
 import { CTECollector } from "./CTECollector";
 import { TableColumnResolver } from "./TableColumnResolver";
 
@@ -179,7 +179,9 @@ export class SelectOutputCollector {
             const index = left.indexOf(matches[0]);
             if (index !== merged.size) orderDiffers = true;
             if (type.includes("full")) {
-                left[index] = this.createExplicitOutput(name, ColumnReference.fromName(null, name));
+                // Keep both inputs in the expression, including a previously merged key.
+                const inputs = new ValueList([matches[0].value, incoming[0].value]);
+                left[index] = this.createExplicitOutput(name, new FunctionCall(null, "coalesce", inputs, null));
             } else if (type.includes("right")) {
                 left[index] = incoming[0];
             }

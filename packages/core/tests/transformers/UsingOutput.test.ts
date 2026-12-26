@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { SelectOutputCollector, SelectQueryParser } from '../../src';
+import { SelectOutputCollector, SelectQueryParser, SqlFormatter } from '../../src';
 
 const resolver = (table: string) => table === 't' ? ['id', '*'] : ['id', 'name'];
 
@@ -18,6 +18,14 @@ test('does not attribute a merged FULL JOIN key exclusively to the left source',
     const query = SelectQueryParser.parse('select * from t full join u using(id)');
     const columns = new SelectOutputCollector(resolver).collect(query);
     expect(columns[0]).toMatchObject({ name: 'id', sourceAlias: null, sourceName: null, sourceColumnName: null });
+    expect(new SqlFormatter().format(columns[0].value).formattedSql).toBe('coalesce("t"."id", "u"."id")');
+});
+
+test('retains earlier key expressions through chained FULL JOINs with aliases', () => {
+    const query = SelectQueryParser.parse('select * from t a full join u b using(id) full join v c using(id)');
+    const columns = new SelectOutputCollector(resolver, null, { requireComplete: true }).collect(query);
+    expect(columns.map(column => column.name)).toEqual(['id', '*', 'name', 'name']);
+    expect(new SqlFormatter().format(columns[0].value).formattedSql).toBe('coalesce(coalesce("a"."id", "b"."id"), "c"."id")');
 });
 
 test('resolves a USING key by the declared CTE column names and preserves its public metadata', () => {
