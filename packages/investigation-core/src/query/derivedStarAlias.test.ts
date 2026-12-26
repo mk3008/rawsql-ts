@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { validateSql } from '../index';
+import { parseSchemaFactsFromDdl, validateSql } from '../index';
 
 test.each(['"*"', '"answer"'])('keeps derived table errors independent of an outer %s alias', alias => {
   for (const sort of ['', ` order by ${alias}`]) {
@@ -61,4 +61,43 @@ test('distinguishes a missing correlated column from a declared source alias', (
   });
   expect(validateSql({ sql: 'select (select a."*" from t as a("*")) from u', ddl }))
     .toMatchObject({ valid: true, diagnostics: [] });
+});
+
+test('checks a derived source before searching the outer scope for a named star', () => {
+  const sql = 'select id from t where exists (select "*" from (select id from t) d)';
+  const ddl = [{ sql: 'create table t(id integer)' }];
+  expect(validateSql({ sql, ddl })).toMatchObject({
+    valid: false, diagnostics: [{ code: 'COLUMN_NOT_DEFINED', columnName: '*', severity: 'error' }],
+  });
+  expect(validateSql({ sql: sql.replace('select id from t)', 'select id as "*" from t)'), ddl }))
+    .toMatchObject({ valid: true, diagnostics: [] });
+  expect(validateSql({ sql, ddl: [{ sql: 'create table t(id integer, "*" integer)' }] }))
+    .toMatchObject({ valid: true, diagnostics: [] });
+});
+
+test.each([
+  ['create table t("*" int, "1" int)', true],
+  ['create table t("1" int, "*" int)', false],
+  ['create table t("*" int); alter table t add column "1" int', true],
+] as const)('preserves declared column positions for %s', (definition, valid) => {
+  const sql = 'select (select a."*" from t as a("*")) from u';
+  const ddl = [{ sql: `${definition}; create table u(id int);` }];
+  const schemaFacts = JSON.parse(JSON.stringify(parseSchemaFactsFromDdl(ddl)));
+  for (const result of [validateSql({ sql, ddl }), validateSql({ sql, schemaFacts })]) {
+    if (valid) expect(result).toMatchObject({ valid: true, diagnostics: [] });
+    else expect(result).toMatchObject({ valid: false, diagnostics: [{ code: 'COLUMN_REFERENCE_AMBIGUOUS' }] });
+  }
+});
+
+test.each([
+  'select (select a."*" from t as a("*")) from u',
+  'select (select a."*" from (select * from t) as a("*")) from u',
+  'select "*" from t as a("*") join u on true',
+])('does not infer positions from unordered schema facts for %s', sql => {
+  expect(validateSql({ sql, schemaFacts: {
+    kind: 'schema-facts', version: 1, tables: {
+      t: { name: 't', columns: { '*': { name: '*' }, '1': { name: '1' } } },
+      u: { name: 'u', columns: { id: { name: 'id' } } },
+    },
+  } })).toMatchObject({ valid: true, diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED', severity: 'warning' }] });
 });

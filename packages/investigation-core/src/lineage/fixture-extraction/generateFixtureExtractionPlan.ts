@@ -19,6 +19,7 @@ import {
 import type { SourceExpression } from 'rawsql-ts';
 import { analyzeSql } from '../rawsqlAdapter';
 import {
+  isColumnOrder,
   parseSchemaFactsFromDdl,
   type SchemaDeclaredLogicalForeignKeyFacts,
   type SchemaFacts,
@@ -445,8 +446,9 @@ function isSchemaFactsShape(value: unknown): value is SchemaFacts {
   if (value.kind !== 'schema-facts' || value.version !== 1 || !isRecord(value.tables)) return false;
   for (const table of Object.values(value.tables)) {
     if (!isRecord(table)) return false;
-    assertAllowedKeys(table, ['columns', 'declaredLogicalForeignKeys', 'foreignKeys', 'name', 'primaryKey', 'schemaName', 'uniqueKeys']);
+    assertAllowedKeys(table, ['columnOrder', 'columns', 'declaredLogicalForeignKeys', 'foreignKeys', 'name', 'primaryKey', 'schemaName', 'uniqueKeys']);
     if (typeof table.name !== 'string' || !isRecord(table.columns)
+      || (table.columnOrder !== undefined && !isColumnOrder(table.columns, table.columnOrder))
       || (table.schemaName !== undefined && typeof table.schemaName !== 'string')
       || !isOptionalStringArray(table.primaryKey)
       || !isOptionalNestedStringArray(table.uniqueKeys)) return false;

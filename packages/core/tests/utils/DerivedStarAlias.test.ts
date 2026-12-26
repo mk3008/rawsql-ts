@@ -235,3 +235,62 @@ describe('visible named stars in correlated scopes', () => {
         });
     });
 });
+
+describe('named stars resolved against derived output columns', () => {
+    test.each([
+        ['select id from t', false, false],
+        ['select id from t', true, true],
+        ['select id as "*" from t', false, true],
+        ['select * from t', false, false],
+        ['select * from t', true, true],
+        ['select id from (select id from t) nested', false, false],
+    ] as const)('checks %s with an outer star present: %s', (inner, present, valid) => {
+        const sql = `select id from t where exists (select "*" from (${inner}) d)`;
+        const db = new DatabaseSync(':memory:');
+        try {
+            db.exec(`create table t(id integer${present ? ', "*" integer' : ''})`);
+            if (valid) expect(() => db.prepare(sql)).not.toThrow();
+            else expect(() => db.prepare(sql)).toThrow(/no such column/);
+            const schema = [{ name: 't', columns: present ? ['id', '*'] : ['id'] }];
+            for (const input of [sql, SelectQueryParser.parse(sql)]) {
+                const result = SqlSchemaValidator.analyze(input, schema);
+                if (valid) expect(result).toEqual({ valid: true, diagnostics: [] });
+                else expect(result).toMatchObject({ valid: false, diagnostics: [{ code: 'COLUMN_NOT_DEFINED', columnName: '*' }] });
+                if (valid) expect(() => SqlSchemaValidator.validate(input, schema)).not.toThrow();
+                else expect(() => SqlSchemaValidator.validate(input, schema)).toThrow();
+            }
+        } finally {
+            db.close();
+        }
+    });
+
+    test('retains a limitation when a derived output name is unknown', () => {
+        const sql = 'select id from t where exists (select "*" from (select 1) d)';
+        expect(SqlSchemaValidator.analyze(sql, () => ['id'])).toMatchObject({
+            valid: true, diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED', columnNames: ['*'] }]
+        });
+    });
+
+    test('does not infer absence from a partial alias list in a wildcard input', () => {
+        const sql = 'select (select "*" from (select * from t a(x)) d) from u';
+        expect(SqlSchemaValidator.analyze(sql, table => table === 't' ? ['id', '*'] : ['id'])).toMatchObject({
+            valid: true, diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED', columnNames: ['*'] }]
+        });
+    });
+
+    test('does not allow an outer name to satisfy a qualified derived reference', () => {
+        const sql = 'select id from t where exists (select d."*" from (select id from t) d)';
+        expect(SqlSchemaValidator.analyze(sql, () => ['id', '*'])).toMatchObject({
+            valid: false, diagnostics: [{ code: 'COLUMN_NOT_DEFINED', columnName: '*' }]
+        });
+    });
+
+    test.each([['*', '1', true], ['1', '*', false]] as const)('uses source declaration order for %s, %s', (first, second, valid) => {
+        const sql = 'select (select a."*" from t as a("*")) from u';
+        for (const input of [sql, SelectQueryParser.parse(sql)]) {
+            const result = SqlSchemaValidator.analyze(input, table => table === 't' ? [first, second] : ['id']);
+            if (valid) expect(result).toEqual({ valid: true, diagnostics: [] });
+            else expect(result).toMatchObject({ valid: false, diagnostics: [{ code: 'COLUMN_REFERENCE_AMBIGUOUS' }] });
+        }
+    });
+});

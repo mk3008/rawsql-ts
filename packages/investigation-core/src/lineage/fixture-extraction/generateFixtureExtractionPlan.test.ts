@@ -1139,6 +1139,18 @@ describe('generateFixtureExtractionPlan', () => {
     expect(plan.blockedReasons.map((reason) => reason.code)).toEqual(['REPRODUCTION_KEY_AMBIGUOUS']);
   });
 
+  it('requires a declared column order to list each known column exactly once', () => {
+    const schemaFacts = parseSchemaFactsFromDdl([{ sql: 'create table t(id integer primary key, name text)' }]);
+    for (const order of [['id'], ['id', 'id'], ['id', 'unknown']]) {
+      schemaFacts.tables.t.columnOrder = order;
+      expect(() => generateFixtureExtractionPlan({
+        sql: 'select t.id from t where t.id = :id;',
+        schemaFacts,
+        reproductionKey: { parameterNames: ['id'], rootRelation: 't', rootColumns: ['id'] },
+      })).toThrow(expect.objectContaining({ code: 'INPUT_SHAPE_INVALID' }));
+    }
+  });
+
   it('rejects malformed SchemaFacts with the fixed input-shape error', () => {
     expect(() => generateFixtureExtractionPlan({
       sql: 'select t.ticket_id from support_ticket t where t.ticket_id = :ticket_id;',

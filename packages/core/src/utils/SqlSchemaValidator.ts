@@ -2,9 +2,11 @@ import { SchemaCollector, TableSchema } from '../transformers/SchemaCollector';
 import { SqlComponent } from '../models/SqlComponent';
 import { TableColumnResolver } from '../transformers/TableColumnResolver';
 import { SelectQueryParser } from '../parsers/SelectQueryParser';
+import { ColumnReference } from '../models/ValueComponent';
 import { SimpleSelectQuery } from '../models/SimpleSelectQuery';
 import { QueryScopeCollector, queryScopeSelectorKey } from '../transformers/QueryScopeCollector';
-import { JoinUsingClause, TableSource } from '../models/Clause';
+import { SelectOutputCollector } from '../transformers/SelectOutputCollector';
+import { JoinUsingClause, SubQuerySource, TableSource } from '../models/Clause';
 import { ClauseScopedColumnReferenceCollector, ClauseScopedColumnReferenceInfo } from '../transformers/ClauseScopedColumnReferenceCollector';
 import { CTECollector } from '../transformers/CTECollector';
 import { TableSourceCollector } from '../transformers/TableSourceCollector';
@@ -59,7 +61,7 @@ export class SqlSchemaValidator {
         tableResolver: TableColumnResolver | TableSchema[]
     ): SqlSchemaValidationResult {
         const sqlComponent = typeof sql === 'string' ? SelectQueryParser.parse(sql) : sql;
-        const resolver = Array.isArray(tableResolver)
+        const resolver: TableColumnResolver = Array.isArray(tableResolver)
             ? (tableName: string) => {
                 const schema = tableResolver.find((table) => table.name === tableName);
                 return schema ? schema.columns : [];
@@ -74,15 +76,10 @@ export class SqlSchemaValidator {
         const stars = sqlComponent instanceof SimpleSelectQuery ? collectStarUsage(sqlComponent, resolver) : undefined;
         const tableSchemas = stars ? withStarOwners(schemaAnalysis.schemas, stars.ownedTables) : schemaAnalysis.schemas;
 
+        let missingStar = stars?.missingDerived ?? false;
         if (unresolvedColumnNames.length > 0) {
             const resolution = classifyUnqualifiedColumns(sqlComponent, resolver, unresolvedColumnNames, stars);
-            if (resolution.missingStar) {
-                diagnostics.push({
-                    code: 'COLUMN_NOT_DEFINED',
-                    columnName: '*',
-                    message: 'No source defines the column "*".',
-                });
-            }
+            missingStar ||= !!resolution.missingStar;
             if (resolution.ambiguous.length > 0) {
                 diagnostics.push({
                     code: 'COLUMN_REFERENCE_AMBIGUOUS',
@@ -106,6 +103,13 @@ export class SqlSchemaValidator {
             });
         }
 
+        if (missingStar) {
+            diagnostics.push({
+                code: 'COLUMN_NOT_DEFINED',
+                columnName: '*',
+                message: 'No source defines the column "*".',
+            });
+        }
         if (stars?.ambiguous && !diagnostics.some(d => d.code === 'COLUMN_REFERENCE_AMBIGUOUS' && d.columnNames?.includes('*'))) {
             diagnostics.push({
                 code: 'COLUMN_REFERENCE_AMBIGUOUS',
@@ -209,12 +213,40 @@ function withStarOwners(schemas: TableSchema[], owners: ReadonlySet<string>): Ta
     return tables;
 }
 
-type StarSource = { table: string | null; aliases: string[] };
+type StarSource = {
+    table: string | null;
+    aliases: string[];
+    derived?: SubQuerySource;
+};
 
-// A source column list renames only the positions it covers. A visible alias
-// does not require a physical column with the same name.
-function countVisibleStars(columns: string[], aliases: string[]): number {
-    return aliases.filter(name => name === '*').length + Number(columns.includes('*', aliases.length));
+// A source column list renames only the positions it covers. If a physical
+// star might be on either side of the boundary, its position matters.
+function countVisibleStars(columns: string[], aliases: string[], orderKnown = true): number | null {
+    const renamed = aliases.filter(name => name === '*').length;
+    if (!orderKnown && aliases.length && aliases.length < columns.length && columns.includes('*') && renamed < 2) {
+        return null;
+    }
+    return renamed + columns.slice(aliases.length).filter(name => name === '*').length;
+}
+
+// A derived source exposes its SELECT outputs. A partial alias list on a
+// wildcard input may hide a suffix from the collector, so do not infer absence
+// or uniqueness from that expansion.
+function derivedStarCount(
+    source: SubQuerySource, aliases: string[], visibleCtes: string[], resolver: TableColumnResolver
+): number | null {
+    for (const { query } of new QueryScopeCollector().collect(source.query)) {
+        if (!(query instanceof SimpleSelectQuery)) continue;
+        if (!query.selectClause.items.some(item => item.value instanceof ColumnReference && item.value.isWildcard)) continue;
+        if (query.fromClause?.getSources().some(input => input.aliasExpression?.columns?.length)) return null;
+    }
+    let orderKnown = true;
+    const outputs = new SelectOutputCollector(name => {
+        if (visibleCtes.includes(name)) return [];
+        if (resolver.isColumnOrderKnown?.(name) === false) orderKnown = false;
+        return resolver(name);
+    }, null, { requireComplete: true }).collect(source.query);
+    return outputs.length ? countVisibleStars(outputs.map(output => output.name), aliases, orderKnown) : null;
 }
 
 // SchemaCollector combines tables across scopes. Resolve physical references
@@ -227,11 +259,12 @@ function collectStarUsage(query: SimpleSelectQuery, resolver: TableColumnResolve
     const visibleStars = (source: StarSource | null): number | null => {
         if (!source?.table) return null;
         const columns = resolver(source.table);
-        return columns.length ? countVisibleStars(columns, source.aliases) : null;
+        return columns.length ? countVisibleStars(columns, source.aliases, resolver.isColumnOrderKnown?.(source.table)) : null;
     };
     let ambiguous = false;
     let uncertain = false;
     let possibleOuterFallback = false;
+    let missingDerived = false;
     let wildcard = false;
     let unqualified = false;
     let named = false;
@@ -252,6 +285,7 @@ function collectStarUsage(query: SimpleSelectQuery, resolver: TableColumnResolve
             // A derived source or CTE also shadows a physical table of the same name.
             const owner = {
                 table: table && !scope.visibleCteNames.includes(table) ? table : null,
+                derived: source.datasource instanceof SubQuerySource ? source.datasource : undefined,
                 aliases: source.aliasExpression?.columns?.map(column => column.name) ?? [],
             };
             if (sources.length === 1) visible.set(null, [owner, ...(parent?.get(null) ?? [])]);
@@ -278,13 +312,20 @@ function collectStarUsage(query: SimpleSelectQuery, resolver: TableColumnResolve
                 if (scope.kind === 'root') unqualified = true;
             }
             const [owner, ...outer] = visible.get(namespace) ?? [];
-            if (!owner?.table) {
-                if (!namespace && !owner && parent?.size) uncertain = true;
+            if (!owner) {
+                if (!namespace && parent?.size) uncertain = true;
                 continue;
             }
 
-            const local = visibleStars(owner);
-            if (local !== null && local > 1) {
+            const local = owner.derived
+                ? derivedStarCount(owner.derived, owner.aliases, scope.visibleCteNames, resolver)
+                : visibleStars(owner);
+            if (local === null) {
+                if (owner.table && !resolver(owner.table).length) ownedTables.add(owner.table);
+                else if (owner.table || owner.derived || parent?.size) uncertain = true;
+                continue;
+            }
+            if (local > 1) {
                 ambiguous = true;
                 continue;
             }
@@ -300,15 +341,19 @@ function collectStarUsage(query: SimpleSelectQuery, resolver: TableColumnResolve
                     else if (match > 1) ambiguous = true;
                     continue;
                 }
-                if (owner.aliases.length && resolver(owner.table).includes('*')) {
+                if (owner.derived) {
+                    missingDerived = true;
+                    continue;
+                }
+                if (owner.table && owner.aliases.length && resolver(owner.table).includes('*')) {
                     uncertain = true;
                     continue;
                 }
             }
-            ownedTables.add(owner.table);
+            if (owner.table) ownedTables.add(owner.table);
         }
     }
-    return named || wildcard ? { wildcard, unqualified, ownedTables, possibleOuterFallback, uncertain, ambiguous } : undefined;
+    return named || wildcard ? { wildcard, unqualified, ownedTables, possibleOuterFallback, missingDerived, uncertain, ambiguous } : undefined;
 }
 
 function classifyUnqualifiedColumns(
@@ -358,11 +403,18 @@ function classifyUnqualifiedColumns(
             if (stars?.wildcard || !stars?.unqualified) unresolved.push(columnName);
             if (!stars?.unqualified) continue;
         }
-        const candidateCount = columnName === '*'
-            ? sourceColumns.reduce((count, columns, i) => count + countVisibleStars(
-                columns, sources[i].aliasExpression?.columns?.map(alias => alias.name) ?? []
-            ), 0)
-            : sourceColumns.filter(columns => columns.includes(columnName)).length;
+        let candidateCount = sourceColumns.filter(columns => columns.includes(columnName)).length;
+        if (columnName === '*') {
+            const counts = sourceColumns.map((columns, i) => countVisibleStars(
+                columns, sources[i].aliasExpression?.columns?.map(alias => alias.name) ?? [],
+                resolver.isColumnOrderKnown?.(directSources[i].getSourceName())
+            ));
+            candidateCount = counts.reduce<number>((sum, count) => sum + (count ?? 0), 0);
+            if (counts.includes(null) && candidateCount < 2) {
+                if (!unresolved.includes(columnName)) unresolved.push(columnName);
+                continue;
+            }
+        }
         if (candidateCount > 1) {
             ambiguous.push(columnName);
         } else if (candidateCount === 0 && columnName === '*') {

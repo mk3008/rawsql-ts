@@ -15,5 +15,8 @@
  * ```
  * Related tests: packages/core/tests/transformers/SchemaCollector.test.ts
  */
-export type TableColumnResolver = (tableName: string) => string[];
+export type TableColumnResolver = ((tableName: string) => string[]) & {
+    /** Return false when the names are known but their positions are not. Arrays are ordered by default. */
+    isColumnOrderKnown?: (tableName: string) => boolean;
+};
 
