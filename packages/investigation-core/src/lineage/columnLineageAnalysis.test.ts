@@ -26,6 +26,17 @@ describe('analyzeColumnLineage', () => {
     ]));
   });
 
+  it('traces both sources of a FULL JOIN USING key through a derived wildcard', () => {
+    const result = analyzeColumnLineage({
+      sql: 'select q.id as result from (select * from t full join u using(id)) q order by 1',
+      ddl: [{ sql: 'create table t(id integer); create table u(id integer);' }],
+      targetColumn: 'result',
+    });
+
+    expect(result.columnLineage.sourceLeaves.map(leaf => [leaf.nodeId, leaf.columnName]))
+      .toEqual([['table_t', 'id'], ['table_u', 'id']]);
+  });
+
   it('requires a unique final output-column name instead of accepting an internal target id', () => {
     expect(() => analyzeColumnLineage({
       sql: 'select 1 as repeated, 2 as repeated',
