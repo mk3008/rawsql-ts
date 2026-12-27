@@ -328,3 +328,51 @@ describe('positional derived aliases after joined wildcards', () => {
         }
     });
 });
+
+describe('positional aliases require existing source columns', () => {
+    const schema = [{ name: 't', columns: ['id'] }, { name: 'u', columns: ['id'] }];
+
+    test.each([
+        'select a."*" from t a(id, "*")',
+        'select a."*" from t a("*", id)',
+        'select "*" from t a(id, "*") join u on true',
+        'select (select a."*" from t a(id, "*")) from u',
+        'select a."*" from (select id from t) a(id, "*")',
+        'select a."*" from (select * from t) a("*", id)',
+        'select a."*" from (select 1) a(id, "*")',
+        'select a."*" from (select * from t join u on true) a(id, x, "*")',
+    ])('rejects excess aliases in %s', sql => {
+        for (const input of [sql, SelectQueryParser.parse(sql)]) {
+            const result = SqlSchemaValidator.analyze(input, schema);
+            expect(result.valid).toBe(false);
+            expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'COLUMN_NOT_DEFINED' }));
+            expect(() => SqlSchemaValidator.validate(input, schema)).toThrow(/column aliases/);
+        }
+    });
+
+    test.each([
+        'select a."*" from (select id as "*" from t) a',
+        'select a."*" from (select id, id as "*" from t) a(id)',
+        'select a."*" from (select id, id from t) a(id, "*")',
+        'select a."*" from (select 1) a("*")',
+        'select a."*" from (select * from t) a("*")',
+    ])('keeps zero, partial and complete alias lists in %s', sql => {
+        expect(SqlSchemaValidator.analyze(sql, schema)).toEqual({ valid: true, diagnostics: [] });
+    });
+
+    test('preserves proven duplicate aliases when USING key order varies', () => {
+        const sql = 'select d."*" from (select * from t join u using(id)) d("*", "*")';
+        const result = SqlSchemaValidator.analyze(sql, table => table === 't' ? ['*', 'id'] : ['id']);
+        expect(result.valid).toBe(false);
+        expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'COLUMN_REFERENCE_AMBIGUOUS' }));
+    });
+
+    test.each([
+        'select d."*" from (select * from t a(id)) d(id, "*")',
+        'select (select d."*" from (select * from t join u using(id)) d(id, "*")) from u',
+    ])('keeps a limitation when expansion cannot prove positions in %s', sql => {
+        expect(SqlSchemaValidator.analyze(sql, () => ['id', 'x'])).toMatchObject({
+            valid: true, diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED' }]
+        });
+    });
+});

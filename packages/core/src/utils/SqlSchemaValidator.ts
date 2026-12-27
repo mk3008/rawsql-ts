@@ -76,6 +76,7 @@ export class SqlSchemaValidator {
         const stars = sqlComponent instanceof SimpleSelectQuery ? collectStarUsage(sqlComponent, resolver) : undefined;
         const tableSchemas = stars ? withStarOwners(schemaAnalysis.schemas, stars.ownedTables) : schemaAnalysis.schemas;
 
+        if (stars) diagnostics.push(...stars.aliasErrors);
         let missingStar = stars?.missingDerived ?? false;
         if (unresolvedColumnNames.length > 0) {
             const resolution = classifyUnqualifiedColumns(sqlComponent, resolver, unresolvedColumnNames, stars);
@@ -103,7 +104,7 @@ export class SqlSchemaValidator {
             });
         }
 
-        if (missingStar) {
+        if (missingStar && !stars?.aliasErrors.some(error => error.columnName === '*')) {
             diagnostics.push({
                 code: 'COLUMN_NOT_DEFINED',
                 columnName: '*',
@@ -217,12 +218,13 @@ type StarSource = {
     table: string | null;
     aliases: string[];
     derived?: SubQuerySource;
+    derivedCount?: number | null;
 };
 
 // A source column list renames only the positions it covers. If a physical
 // star might be on either side of the boundary, its position matters.
 function countVisibleStars(columns: string[], aliases: string[], orderKnown = true): number | null {
-    const renamed = aliases.filter(name => name === '*').length;
+    const renamed = aliases.slice(0, columns.length).filter(name => name === '*').length;
     if (!orderKnown && aliases.length && aliases.length < columns.length && columns.includes('*') && renamed < 2) {
         return null;
     }
@@ -238,10 +240,18 @@ function hasMergedJoinKeys(query: SimpleSelectQuery): boolean {
 // A derived source exposes its SELECT outputs. A partial alias list on a
 // wildcard input may hide a suffix from the collector, so do not infer absence
 // or uniqueness from that expansion.
-function derivedStarCount(
+function derivedStarOutput(
     source: SubQuerySource, aliases: string[], visibleCtes: string[], resolver: TableColumnResolver
-): number | null {
+): { width: number; count: number | null } | null {
+    // A complete alias list supplies all names, even for unnamed expressions.
+    if (aliases.includes('*') && source.query instanceof SimpleSelectQuery) {
+        const items = source.query.selectClause.items;
+        if (aliases.length >= items.length && !items.some(({ value }) => value instanceof ColumnReference && value.isWildcard)) {
+            return { width: items.length, count: aliases.slice(0, items.length).filter(name => name === '*').length };
+        }
+    }
     let orderKnown = true;
+    let mergedWildcard = false;
     // Follow only stars expanded into this output. A merged key can move to
     // the front of a joined row, but not of an individual table's qualified star.
     const expanded = new Set([source.query]);
@@ -253,7 +263,7 @@ function derivedStarCount(
         const inputs = query.fromClause?.getSources() ?? [];
         if (inputs.some(input => input.aliasExpression?.columns?.length)) return null;
         if (!expanded.has(query)) continue;
-        if (hasMergedJoinKeys(query) && stars.some(star => star.namespaces === null)) orderKnown = false;
+        if (hasMergedJoinKeys(query) && stars.some(star => star.namespaces === null)) mergedWildcard = true;
         for (const input of inputs) {
             if (!(input.datasource instanceof SubQuerySource)) continue;
             if (stars.some(star => star.namespaces === null || star.getNamespace() === input.getAliasName())) {
@@ -266,13 +276,23 @@ function derivedStarCount(
         if (resolver.isColumnOrderKnown?.(name) === false) orderKnown = false;
         return resolver(name);
     }, null, { requireComplete: true }).collect(source.query);
-    return outputs.length ? countVisibleStars(outputs.map(output => output.name), aliases, orderKnown) : null;
+    if (!outputs.length) return null;
+    // A collector that lists both copies of a merged key gives an upper
+    // bound, not proof that every alias in a multi-column list has a slot.
+    // Two explicit stars already conflict regardless of the remaining names.
+    if (mergedWildcard && aliases.length > 1 && aliases.length <= outputs.length
+        && aliases.filter(name => name === '*').length === 1) return null;
+    return {
+        width: outputs.length,
+        count: countVisibleStars(outputs.map(output => output.name), aliases, orderKnown && !mergedWildcard),
+    };
 }
 
 // SchemaCollector combines tables across scopes. Resolve physical references
 // before combining them, but keep join classification local to the root.
 function collectStarUsage(query: SimpleSelectQuery, resolver: TableColumnResolver) {
     const ownedTables = new Set<string>();
+    const aliasErrors: SqlSchemaValidationDiagnostic[] = [];
     // Keep same-name bindings nearest first, only across correlation boundaries.
     // The null namespace follows unqualified lookup, one level at a time.
     const bindings = new Map<string, Map<string | null, (StarSource | null)[]>>();
@@ -303,11 +323,28 @@ function collectStarUsage(query: SimpleSelectQuery, resolver: TableColumnResolve
             const alias = source.getAliasName();
             const table = source.datasource instanceof TableSource ? source.datasource.getSourceName() : null;
             // A derived source or CTE also shadows a physical table of the same name.
-            const owner = {
+            const owner: StarSource = {
                 table: table && !scope.visibleCteNames.includes(table) ? table : null,
                 derived: source.datasource instanceof SubQuerySource ? source.datasource : undefined,
                 aliases: source.aliasExpression?.columns?.map(column => column.name) ?? [],
             };
+            // Check the source once, before a join or outer lookup can hide it.
+            // A known width is enough even if column positions are unavailable.
+            if (owner.aliases.includes('*')) {
+                const output = owner.derived
+                    ? derivedStarOutput(owner.derived, owner.aliases, scope.visibleCteNames, resolver) : null;
+                if (owner.derived) owner.derivedCount = output?.count ?? null;
+                const width = owner.table ? resolver(owner.table).length : output?.width;
+                if (width && owner.aliases.length > width) {
+                    aliasErrors.push({
+                        code: 'COLUMN_NOT_DEFINED',
+                        columnName: owner.aliases[width],
+                        message: `Source '${alias}' has ${owner.aliases.length} column aliases for ${width} available column${width === 1 ? '' : 's'}.`,
+                    });
+                } else if (!owner.table && !output) {
+                    uncertain = true;
+                }
+            }
             if (sources.length === 1) visible.set(null, [owner, ...(parent?.get(null) ?? [])]);
             if (!alias) continue;
             visible.set(alias, [owner, ...(parent?.get(alias) ?? [])]);
@@ -337,8 +374,8 @@ function collectStarUsage(query: SimpleSelectQuery, resolver: TableColumnResolve
                 continue;
             }
 
-            const local = owner.derived
-                ? derivedStarCount(owner.derived, owner.aliases, scope.visibleCteNames, resolver)
+            const local = owner.derivedCount !== undefined ? owner.derivedCount : owner.derived
+                ? derivedStarOutput(owner.derived, owner.aliases, scope.visibleCteNames, resolver)?.count ?? null
                 : visibleStars(owner);
             if (local === null) {
                 if (owner.table && !resolver(owner.table).length) ownedTables.add(owner.table);
@@ -373,7 +410,7 @@ function collectStarUsage(query: SimpleSelectQuery, resolver: TableColumnResolve
             if (owner.table) ownedTables.add(owner.table);
         }
     }
-    return named || wildcard ? { wildcard, unqualified, ownedTables, possibleOuterFallback, missingDerived, uncertain, ambiguous } : undefined;
+    return named || wildcard ? { wildcard, unqualified, ownedTables, possibleOuterFallback, missingDerived, uncertain, ambiguous, aliasErrors } : undefined;
 }
 
 function classifyUnqualifiedColumns(

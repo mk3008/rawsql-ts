@@ -110,3 +110,17 @@ test('warns when a derived alias could rename either the USING key or the named 
     diagnostics: [{ code: 'COLUMN_REFERENCE_UNRESOLVED', category: 'limitation', severity: 'warning' }],
   });
 });
+
+test('validates source alias counts separately from column order', () => {
+  const sql = 'select a."*" from t as a(id, "*")';
+  for (const input of [
+    { ddl: [{ sql: 'create table t(id int)' }] },
+    { schemaFacts: { kind: 'schema-facts' as const, version: 1 as const, tables: { t: { name: 't', columns: { id: { name: 'id' } } } } } },
+  ]) {
+    expect(validateSql({ sql, ...input })).toMatchObject({
+      valid: false, diagnostics: [{ code: 'COLUMN_NOT_DEFINED', severity: 'error', columnName: '*' }],
+    });
+  }
+  expect(validateSql({ sql, ddl: [{ sql: 'create table t(id int, x int)' }] }))
+    .toMatchObject({ valid: true, diagnostics: [] });
+});
