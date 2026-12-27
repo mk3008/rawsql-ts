@@ -14,6 +14,7 @@ import type {
   QualifiedName,
   SqlFormatterOptions,
   TableColumnDefinition,
+  TableColumnResolver,
   TableConstraintDefinition,
 } from 'rawsql-ts';
 
@@ -26,6 +27,8 @@ export interface SchemaFacts {
 
 export interface SchemaTableFacts {
   columns: Record<string, SchemaColumnFacts>;
+  /** DDL declaration order. Object keys alone move integer-like identifiers to the front. */
+  columnOrder?: string[];
   /**
    * Caller-declared relationships for legacy schemas that lack a physical FK.
    * Fixture extraction accepts them only when the declaration is explicitly
@@ -88,11 +91,25 @@ export function parseSchemaFactsFromDdl(inputs: DdlInput[]): SchemaFacts {
   return normalizeSchemaFacts(facts);
 }
 
-export function createTableColumnResolver(schemaFacts: SchemaFacts): (tableName: string) => string[] {
-  return (tableName: string) => {
+export function createTableColumnResolver(schemaFacts: SchemaFacts): TableColumnResolver {
+  const resolve: TableColumnResolver = (tableName) => {
     const table = resolveTableFacts(schemaFacts, tableName);
-    return table ? Object.keys(table.columns) : [];
+    if (!table) return [];
+    return declaredColumns(table)?.slice() ?? Object.keys(table.columns);
   };
+  resolve.isColumnOrderKnown = (tableName) => !!declaredColumns(resolveTableFacts(schemaFacts, tableName));
+  return resolve;
+}
+
+// Older facts may omit order, and callers can edit a parsed column map.
+function declaredColumns(table?: SchemaTableFacts): string[] | undefined {
+  return table && isColumnOrder(table.columns, table.columnOrder) ? table.columnOrder : undefined;
+}
+
+export function isColumnOrder(columns: Record<string, unknown>, order: unknown): order is string[] {
+  return Array.isArray(order) && order.length === Object.keys(columns).length
+    && new Set(order).size === order.length
+    && order.every(name => typeof name === 'string' && Object.prototype.hasOwnProperty.call(columns, name));
 }
 
 export function resolveTableFacts(schemaFacts: SchemaFacts | undefined, tableName: string): SchemaTableFacts | undefined {
@@ -217,6 +234,7 @@ function ensureTable(facts: SchemaFacts, schemaNameValue: string | undefined, ta
   }
   const table: SchemaTableFacts = {
     columns: {},
+    columnOrder: [],
     name: tableName,
     schemaName: schemaNameValue,
   };
@@ -226,6 +244,7 @@ function ensureTable(facts: SchemaFacts, schemaNameValue: string | undefined, ta
 
 function mergeColumn(table: SchemaTableFacts, column: TableColumnDefinition): void {
   const name = column.name.name;
+  if (!Object.prototype.hasOwnProperty.call(table.columns, name)) table.columnOrder?.push(name);
   const existing = table.columns[name] ?? { name };
   const nullable = resolveColumnNullable(column.constraints);
   table.columns[name] = {
